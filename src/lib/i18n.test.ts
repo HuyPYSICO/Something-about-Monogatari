@@ -22,14 +22,13 @@ test('all StoryArc entries have English summary and chronology translations', ()
   }
 });
 
-test('all Episode entries have English title, synopsis, and flash-frame note translations', () => {
+test('all Episode entries have English title and synopsis translations', () => {
   for (const arc of STORY_ARCS) {
     for (const ep of arc.episodes) {
       const tr = EPISODE_TRANSLATIONS_EN[ep.id];
       assert.ok(tr, `Missing English episode translation for ${ep.id}`);
       assert.ok(tr.title.trim().length > 0, `Empty title for ${ep.id}`);
       assert.ok(tr.synopsis.trim().length > 5, `Empty synopsis for ${ep.id}`);
-      assert.ok(tr.flashFrameNote.trim().length > 5, `Empty flashFrameNote for ${ep.id}`);
     }
   }
 });

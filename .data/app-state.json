@@ -1,0 +1,53 @@
+{
+  "adminCredentialHash": "95aee448cc92c888fc7359d1671a7e30:ff423e2d782c4670d3a21a095ffaa5d0bdeaf7936e0d80abefcccbdd2ad882f2cb00fcdc5a0efe5d1d0680052b5eca93844efaec1b7f2ffc57f8305ba330d9f6",
+  "progress": {
+    "bake-01": {
+      "episodeId": "bake-01",
+      "positionSec": 0,
+      "durationSec": 1557.077,
+      "completed": false,
+      "watchOrder": "light-novel",
+      "updatedAt": "2026-12-03T17:00:22.433Z"
+    }
+  },
+  "episodeOverrides": {
+    "bake-01": {
+      "r2VideoKey": "https://pub-5fd55fd100b645499c0a2e594415ff25.r2.dev/bakemonogatari/1.mp4",
+      "r2HlsKey": "monogatari/bakemonogatari/ep01/master.m3u8",
+      "r2Subtitles": [
+        {
+          "lang": "en",
+          "label": "English (VTT)",
+          "format": "vtt",
+          "r2Key": "monogatari/subs/bake-01.en.vtt"
+        },
+        {
+          "lang": "ja",
+          "label": "日本語 (VTT)",
+          "format": "vtt",
+          "r2Key": "monogatari/subs/bake-01.ja.vtt"
+        },
+        {
+          "lang": "vi",
+          "label": "Tiếng Việt (ASS/VTT)",
+          "format": "ass",
+          "r2Key": "monogatari/subs/bake-01.vi.ass"
+        }
+      ],
+      "thumbnailUrl": "",
+      "code": "BAKE·01",
+      "title": "Hitagi Crab — Phần I",
+      "japaneseTitle": "ひたぎクラブ 其ノ壹",
+      "heroine": "Hitagi Senjougahara",
+      "narrator": "Koyomi Araragi",
+      "synopsis": "Cuộc chạm trán định mệnh tại cầu thang xoắn và lời đe dọa bằng dập ghim khiến Koyomi dẫn Hitagi tới tòa nhà hoang gặp Meme Oshino.",
+      "durationSec": 1452,
+      "opStartSec": 112,
+      "opEndSec": 202,
+      "edStartSec": 1350,
+      "edEndSec": 1440,
+      "updatedAt": "2026-12-03T16:38:58.595Z"
+    }
+  },
+  "arcOverrides": {}
+}

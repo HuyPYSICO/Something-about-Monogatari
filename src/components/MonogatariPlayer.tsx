@@ -1,25 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
+import JASSUB from 'jassub';
+import workerUrl from 'jassub/dist/worker/worker.js?worker&url';
+import wasmUrl from 'jassub/dist/wasm/jassub-worker.wasm?url';
+import wasmWorkerUrl from 'jassub/dist/wasm/jassub-worker.js?url';
+import modernWasmUrl from 'jassub/dist/wasm/jassub-worker-modern.wasm?url';
+import modernWasmWorkerUrl from 'jassub/dist/wasm/jassub-worker-modern.js?url';
+import defaultFontUrl from 'jassub/dist/default.woff2?url';
+import { motion } from 'motion/react';
 import {
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  FastForward,
+  Maximize,
   Maximize2,
   Minimize2,
   Pause,
   Play,
   RotateCcw,
+  RotateCw,
   SkipForward,
-  StepBack,
-  StepForward,
   Subtitles,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import {
+  SAGAS,
   WATCH_ORDERS,
+  type SagaId,
   type StoryArc,
   type WatchOrderId,
 } from '../data/monogatari-catalog';
@@ -33,7 +43,6 @@ import {
   getOrderedEpisodes,
   getPreviousEpisode,
   parseVttOrAss,
-  stepFrame,
   type SubtitleCue,
 } from '../lib/watch-order';
 import {
@@ -44,6 +53,7 @@ import {
 } from '../lib/i18n';
 import type { EpisodeStreamPayload } from '../lib/r2';
 import type { WatchProgressRecord } from '../lib/store';
+import { ArcLogoBadge } from './ArcLogoBadge';
 import { WatchOrderSwitcher } from './WatchOrderSwitcher';
 
 interface MonogatariPlayerProps {
@@ -81,10 +91,18 @@ export function MonogatariPlayer({
   const episode = match?.episode;
   const arc = match?.arc;
 
+  const arcById = useMemo(() => {
+    const map = new Map<string, StoryArc>();
+    for (const a of arcs) map.set(a.id, a);
+    return map;
+  }, [arcs]);
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const jassubRef = useRef<JASSUB | null>(null);
   const lastSavedSecRef = useRef<number>(0);
+  const idleTimerRef = useRef<number | null>(null);
 
   const [streamData, setStreamData] = useState<EpisodeStreamPayload | null>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
@@ -92,23 +110,56 @@ export function MonogatariPlayer({
   const [transportMode, setTransportMode] = useState<'hls' | 'mp4'>('hls');
 
   const [isPlaying, setIsPlaying] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(0.9);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [theaterMode, setTheaterMode] = useState(false);
-  const [qualityLevels, setQualityLevels] = useState<Array<{ index: number; label: string }>>([]);
-  const [selectedQuality, setSelectedQuality] = useState<number>(-1);
   const [resumeBannerSec, setResumeBannerSec] = useState<number | null>(null);
 
   const [subLang, setSubLang] = useState<'vi' | 'en' | 'ja' | 'off'>(lang === 'en' ? 'en' : 'vi');
   const [subCues, setSubCues] = useState<SubtitleCue[]>([]);
+  const [assActive, setAssActive] = useState(false);
   const [subFontSize, setSubFontSize] = useState<number>(22);
   const [subOffsetMs, setSubOffsetMs] = useState<number>(0);
   const [showSubPanel, setShowSubPanel] = useState(false);
 
   const orderedQueue = useMemo(() => getOrderedEpisodes(watchOrder, arcs), [watchOrder, arcs]);
+
+  const seasonGroups = useMemo(() => {
+    const grouped = new Map<
+      SagaId,
+      { saga: (typeof SAGAS)[number]; items: Array<{ episode: (typeof orderedQueue)[number]; globalIndex: number }> }
+    >();
+    for (const saga of SAGAS) {
+      grouped.set(saga.id, { saga, items: [] });
+    }
+    orderedQueue.forEach((ep, globalIndex) => {
+      const sagaId = arcById.get(ep.arcId)?.sagaId ?? 'first-season';
+      const bucket = grouped.get(sagaId);
+      if (bucket) {
+        bucket.items.push({ episode: ep, globalIndex });
+      }
+    });
+    return SAGAS.map((saga) => grouped.get(saga.id)!).filter((g) => g.items.length > 0);
+  }, [orderedQueue, arcById]);
+
+  const [expandedSeasons, setExpandedSeasons] = useState<Record<SagaId, boolean>>(() => ({
+    'first-season': true,
+    'second-season': false,
+    'final-season': false,
+    'off-monster-season': false,
+  }));
+
+  useEffect(() => {
+    if (!arc?.sagaId) return;
+    setExpandedSeasons((prev) =>
+      prev[arc.sagaId] ? prev : { ...prev, [arc.sagaId]: true }
+    );
+  }, [arc?.sagaId, episodeId]);
+
   const nextEpisode = useMemo(
     () => getNextEpisode(episodeId, watchOrder, arcs),
     [episodeId, watchOrder, arcs]
@@ -118,12 +169,29 @@ export function MonogatariPlayer({
     [episodeId, watchOrder, arcs]
   );
 
+  const wakeControls = useCallback(() => {
+    setControlsVisible(true);
+    if (idleTimerRef.current) {
+      window.clearTimeout(idleTimerRef.current);
+    }
+    idleTimerRef.current = window.setTimeout(() => {
+      setControlsVisible(false);
+    }, 2800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
+    };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     setLoadingStream(true);
     setStreamError(null);
     setCurrentTime(0);
     setIsPlaying(false);
+    setControlsVisible(true);
 
     fetch(`/api/stream/${encodeURIComponent(episodeId)}`)
       .then(async (res) => {
@@ -134,6 +202,7 @@ export function MonogatariPlayer({
       .then((data) => {
         if (cancelled) return;
         setStreamData(data);
+        setTransportMode(data.preferredTransport || 'hls');
         setLoadingStream(false);
         const saved = progress[episodeId];
         if (saved && saved.positionSec > 1 && saved.positionSec < (saved.durationSec || 9999) - 5) {
@@ -161,10 +230,8 @@ export function MonogatariPlayer({
       hlsRef.current.destroy();
       hlsRef.current = null;
     }
-    setQualityLevels([]);
-    setSelectedQuality(-1);
 
-    if (transportMode === 'hls' && Hls.isSupported()) {
+    if (transportMode === 'hls' && streamData.hlsUrl && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
@@ -173,16 +240,8 @@ export function MonogatariPlayer({
       hls.loadSource(streamData.hlsUrl);
       hls.attachMedia(video);
 
-      hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
-        const levels = data.levels.map((lvl, idx) => ({
-          index: idx,
-          label: lvl.height ? `${lvl.height}p` : `Level ${idx + 1}`,
-        }));
-        setQualityLevels(levels);
-      });
-
       hls.on(Hls.Events.ERROR, (_evt, data) => {
-        if (data.fatal) {
+        if (data.fatal && streamData.mp4Url) {
           setTransportMode('mp4');
         }
       });
@@ -191,83 +250,176 @@ export function MonogatariPlayer({
         hls.destroy();
         hlsRef.current = null;
       };
-    } else if (transportMode === 'hls' && video.canPlayType('application/vnd.apple.mpegurl')) {
+    } else if (
+      transportMode === 'hls' &&
+      streamData.hlsUrl &&
+      video.canPlayType('application/vnd.apple.mpegurl')
+    ) {
       video.src = streamData.hlsUrl;
-    } else {
+    } else if (streamData.mp4Url) {
       video.src = streamData.mp4Url;
     }
   }, [streamData, transportMode]);
 
-  useEffect(() => {
-    if (!streamData || subLang === 'off') {
-      setSubCues([]);
-      return;
+  const destroyJassub = useCallback(async () => {
+    const inst = jassubRef.current;
+    jassubRef.current = null;
+    setAssActive(false);
+    if (inst) {
+      try {
+        await inst.destroy();
+      } catch {
+        // ignore teardown errors
+      }
     }
-    const track = streamData.subtitles.find((s) => s.lang === subLang);
-    if (!track) {
-      setSubCues([]);
-      return;
-    }
+  }, []);
 
+  const syncJassubFrame = useCallback((timeSec: number) => {
+    const inst = jassubRef.current;
+    const video = videoRef.current;
+    if (!inst || !video) return;
+    inst.manualRender(
+      {
+        expectedDisplayTime: performance.now(),
+        width: video.videoWidth || 1280,
+        height: video.videoHeight || 720,
+        mediaTime: timeSec,
+      },
+      true
+    ).catch(() => undefined);
+  }, []);
+
+  // Load subtitles: JASSUB (libass WASM/WebGL) for .ass tracks, DOM overlay for .vtt tracks
+  useEffect(() => {
     let cancelled = false;
-    fetch(track.url)
-      .then((res) => res.text())
-      .then((text) => {
+
+    const cleanupAndLoad = async () => {
+      await destroyJassub();
+      if (cancelled) return;
+
+      if (!streamData || subLang === 'off') {
+        setSubCues([]);
+        return;
+      }
+
+      const track = streamData.subtitles.find((s) => s.lang === subLang);
+      if (!track) {
+        setSubCues([]);
+        return;
+      }
+
+      const isAssTrack =
+        track.format === 'ass' || track.url.toLowerCase().includes('.ass');
+
+      try {
+        const res = await fetch(track.url);
+        if (!res.ok) throw new Error('Subtitle fetch failed');
+        const text = await res.text();
         if (cancelled) return;
-        setSubCues(parseVttOrAss(text, track.format));
-      })
-      .catch(() => {
-        if (!cancelled) setSubCues([]);
-      });
+
+        if (isAssTrack && videoRef.current && typeof OffscreenCanvas !== 'undefined') {
+          try {
+            const instance = new JASSUB({
+              video: videoRef.current,
+              subContent: text,
+              workerUrl,
+              wasmUrl,
+              wasmWorkerUrl,
+              modernWasmUrl,
+              modernWasmWorkerUrl,
+              fonts: [defaultFontUrl],
+              availableFonts: {
+                'liberation sans': defaultFontUrl,
+                'century gothic': defaultFontUrl,
+                arial: defaultFontUrl,
+              },
+              defaultFont: 'liberation sans',
+              queryFonts: 'localandremote',
+              timeOffset: subOffsetMs / 1000,
+            });
+            jassubRef.current = instance;
+            await instance.ready;
+            if (cancelled) {
+              await instance.destroy().catch(() => undefined);
+              return;
+            }
+            setAssActive(true);
+            setSubCues([]);
+            await instance.resize(true).catch(() => undefined);
+            if (videoRef.current) {
+              syncJassubFrame(videoRef.current.currentTime);
+            }
+            return;
+          } catch {
+            if (jassubRef.current) {
+              await jassubRef.current.destroy().catch(() => undefined);
+              jassubRef.current = null;
+            }
+            setAssActive(false);
+          }
+        }
+
+        // VTT or fallback DOM subtitle renderer
+        setSubCues(parseVttOrAss(text, isAssTrack ? 'ass' : 'vtt'));
+      } catch {
+        if (!cancelled) {
+          setAssActive(false);
+          setSubCues([]);
+        }
+      }
+    };
+
+    cleanupAndLoad();
 
     return () => {
       cancelled = true;
+      destroyJassub();
     };
-  }, [streamData, subLang]);
+  }, [streamData, subLang, destroyJassub, syncJassubFrame]);
+
+  // Keep JASSUB timeOffset in sync with Sync Offset controls
+  useEffect(() => {
+    if (jassubRef.current) {
+      jassubRef.current.timeOffset = subOffsetMs / 1000;
+      if (videoRef.current) {
+        syncJassubFrame(videoRef.current.currentTime);
+      }
+    }
+  }, [subOffsetMs, syncJassubFrame]);
 
   const handleTogglePlay = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
+    wakeControls();
     if (video.paused) {
       video.play().catch(() => undefined);
     } else {
       video.pause();
     }
-  }, []);
+  }, [wakeControls]);
 
-  const handleStepFrame = useCallback((direction: -1 | 1) => {
-    const video = videoRef.current;
-    if (!video) return;
-    if (!video.paused) {
-      video.pause();
-    }
-    const maxDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 24;
-    const { nextTimeSec } = stepFrame(video.currentTime, direction, maxDur, DEFAULT_FPS);
-    video.currentTime = nextTimeSec;
-    setCurrentTime(nextTimeSec);
-  }, []);
-
-  const handleSeek = useCallback((targetSec: number) => {
-    const video = videoRef.current;
-    if (!video) return;
-    const maxDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : targetSec;
-    const clamped = Math.max(0, Math.min(maxDur, targetSec));
-    video.currentTime = clamped;
-    setCurrentTime(clamped);
-  }, []);
+  const handleSeek = useCallback(
+    (targetSec: number) => {
+      const video = videoRef.current;
+      if (!video) return;
+      wakeControls();
+      const maxDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Math.max(targetSec, episode?.durationSec ?? 0);
+      const clamped = Math.max(0, Math.min(maxDur, targetSec));
+      video.currentTime = clamped;
+      setCurrentTime(clamped);
+      if (jassubRef.current) {
+        syncJassubFrame(clamped);
+      }
+    },
+    [episode?.durationSec, syncJassubFrame, wakeControls]
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
 
-      if (e.key === ',' || e.key === '<') {
-        e.preventDefault();
-        handleStepFrame(-1);
-      } else if (e.key === '.' || e.key === '>') {
-        e.preventDefault();
-        handleStepFrame(1);
-      } else if (e.key === ' ') {
+      if (e.key === ' ') {
         e.preventDefault();
         handleTogglePlay();
       } else if (e.key === 'ArrowLeft') {
@@ -287,26 +439,7 @@ export function MonogatariPlayer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleStepFrame, handleTogglePlay, handleSeek]);
-
-  const handleQualityChange = (levelIdx: number) => {
-    setSelectedQuality(levelIdx);
-    if (hlsRef.current) {
-      hlsRef.current.currentLevel = levelIdx;
-    }
-  };
-
-  const handleSkipOpEd = () => {
-    if (!episode) return;
-    const videoDur = duration || episode.durationSec;
-    if (currentTime >= episode.opStartSec && currentTime <= episode.opEndSec && episode.opEndSec > 0) {
-      handleSeek(Math.min(videoDur, episode.opEndSec));
-    } else if (currentTime >= episode.edStartSec && currentTime <= episode.edEndSec && episode.edEndSec > 0) {
-      handleSeek(Math.min(videoDur, episode.edEndSec));
-    } else {
-      handleSeek(Math.min(videoDur, currentTime + 5));
-    }
-  };
+  }, [handleTogglePlay, handleSeek]);
 
   const handleToggleFullscreen = () => {
     const container = playerContainerRef.current;
@@ -325,7 +458,7 @@ export function MonogatariPlayer({
         <button
           type="button"
           onClick={onBackToCatalog}
-          className="px-5 py-2.5 bg-[#D90429] text-[#F5F5F0] text-sm font-semibold cursor-pointer"
+          className="px-5 py-2.5 rounded-md bg-[#D90429] text-[#F5F5F0] text-sm font-semibold hover:bg-[#b50322] hover:-translate-y-0.5 transition-all duration-200 cursor-pointer"
         >
           {t.player.backToLibrary}
         </button>
@@ -336,26 +469,32 @@ export function MonogatariPlayer({
   const epCopy =
     lang === 'en' && EPISODE_TRANSLATIONS_EN[episode.id]
       ? EPISODE_TRANSLATIONS_EN[episode.id]
-      : { title: episode.title, synopsis: episode.synopsis, flashFrameNote: episode.flashFrameNote };
+      : { title: episode.title, synopsis: episode.synopsis };
 
-  const activeCues = getActiveSubtitleCues(subCues, currentTime, subOffsetMs);
-  const currentFrame = Math.round(currentTime * DEFAULT_FPS);
+  const activeCues = assActive ? [] : getActiveSubtitleCues(subCues, currentTime, subOffsetMs);
   const effectiveDuration = duration > 0 ? duration : episode.durationSec;
+  const progressPct =
+    effectiveDuration > 0 ? Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100)) : 0;
   const isCompleted = Boolean(progress[episode.id]?.completed);
-  const inOpWindow = episode.opEndSec > 0 && currentTime >= episode.opStartSec && currentTime <= episode.opEndSec;
-  const inEdWindow = episode.edEndSec > 0 && currentTime >= episode.edStartSec && currentTime <= episode.edEndSec;
   const rawOrderName = WATCH_ORDERS.find((o) => o.id === watchOrder)?.shortName ?? 'Light Novel';
   const activeOrderName =
     lang === 'en' ? WATCH_ORDER_TRANSLATIONS_EN[watchOrder].shortName : rawOrderName;
 
+  const showOverlayBar = !isPlaying || controlsVisible || showSubPanel;
+
   return (
-    <main className="mx-auto max-w-[1440px] px-4 sm:px-8 py-6">
+    <motion.main
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.35 }}
+      className="mx-auto max-w-[1440px] px-4 sm:px-8 py-6"
+    >
       {/* Breadcrumb, Stream Mode & Language Switch */}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
         <button
           type="button"
           onClick={onBackToCatalog}
-          className="inline-flex items-center gap-2 text-xs sm:text-sm text-[#F5F5F0]/70 hover:text-[#F5F5F0] cursor-pointer"
+          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-xs sm:text-sm text-[#F5F5F0]/75 hover:text-[#F5F5F0] hover:bg-[#F5F5F0]/[0.06] hover:-translate-y-0.5 transition-all duration-200 cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
           {t.player.backToLibrary}
@@ -366,26 +505,18 @@ export function MonogatariPlayer({
             <span>{arc.title}</span>
             <span aria-hidden="true">/</span>
             <span className="text-[#E0A800]">{episode.code}</span>
-            <span aria-hidden="true">/</span>
-            <span>
-              {streamData?.deliveryMode === 'r2-signed'
-                ? t.player.deliverySigned
-                : streamData?.deliveryMode === 'r2-public'
-                  ? t.player.deliveryPublic
-                  : t.player.deliveryLocal}
-            </span>
           </div>
 
           <div
             role="group"
             aria-label={t.langSwitch.label}
-            className="inline-flex items-center border border-[#F5F5F0]/20 bg-[#121212]"
+            className="inline-flex items-center rounded-md overflow-hidden border border-[#F5F5F0]/20 bg-[#121212]"
           >
             <button
               type="button"
               onClick={() => onLangChange('vi')}
-              className={`px-2.5 py-1 text-xs cursor-pointer ${
-                lang === 'vi' ? 'bg-[#F5F5F0] text-[#0A0A0A] font-semibold' : 'text-[#F5F5F0]/70'
+              className={`px-2.5 py-1 text-xs cursor-pointer transition-all duration-200 ${
+                lang === 'vi' ? 'bg-[#F5F5F0] text-[#0A0A0A] font-semibold' : 'text-[#F5F5F0]/70 hover:text-[#F5F5F0]'
               }`}
             >
               VI
@@ -393,8 +524,8 @@ export function MonogatariPlayer({
             <button
               type="button"
               onClick={() => onLangChange('en')}
-              className={`px-2.5 py-1 text-xs cursor-pointer ${
-                lang === 'en' ? 'bg-[#F5F5F0] text-[#0A0A0A] font-semibold' : 'text-[#F5F5F0]/70'
+              className={`px-2.5 py-1 text-xs cursor-pointer transition-all duration-200 ${
+                lang === 'en' ? 'bg-[#F5F5F0] text-[#0A0A0A] font-semibold' : 'text-[#F5F5F0]/70 hover:text-[#F5F5F0]'
               }`}
             >
               EN
@@ -404,208 +535,312 @@ export function MonogatariPlayer({
       </div>
 
       <div className={`grid grid-cols-1 ${theaterMode ? 'gap-8' : 'lg:grid-cols-12 gap-6'}`}>
-        {/* Primary Video Stage */}
+        {/* Primary Video Stage with Monochrome SHAFT Bottom Overlay Control Bar */}
         <section className={theaterMode ? 'w-full' : 'lg:col-span-8 xl:col-span-9'}>
           <div
             ref={playerContainerRef}
-            className="relative bg-black border border-[#F5F5F0]/20 overflow-hidden"
+            onMouseMove={wakeControls}
+            onMouseEnter={wakeControls}
+            className="group relative aspect-video rounded-xl bg-black border border-[#F5F5F0]/20 overflow-hidden select-none shadow-[0_16px_42px_rgba(0,0,0,0.65)]"
           >
-            <div className="relative aspect-video bg-black flex items-center justify-center">
-              <video
-                ref={videoRef}
-                data-testid="monogatari-video"
-                playsInline
-                crossOrigin="anonymous"
-                onClick={handleTogglePlay}
-                onLoadedMetadata={(e) => {
-                  const vid = e.currentTarget;
-                  setDuration(vid.duration || 0);
-                  vid.volume = volume;
-                  vid.muted = muted;
-                  vid.playbackRate = playbackRate;
-                }}
-                onTimeUpdate={(e) => {
-                  const tSec = e.currentTarget.currentTime;
-                  const dSec = e.currentTarget.duration || effectiveDuration;
-                  setCurrentTime(tSec);
-                  if (Math.abs(tSec - lastSavedSecRef.current) >= 3) {
-                    lastSavedSecRef.current = tSec;
-                    onSaveProgress({
-                      episodeId: episode.id,
-                      positionSec: tSec,
-                      durationSec: dSec,
-                      completed: dSec > 0 && tSec / dSec >= 0.9,
-                    });
-                  }
-                }}
-                onPlay={() => setIsPlaying(true)}
-                onPause={() => setIsPlaying(false)}
-                onEnded={() => {
-                  setIsPlaying(false);
+            <video
+              ref={videoRef}
+              data-testid="monogatari-video"
+              playsInline
+              crossOrigin="anonymous"
+              onClick={handleTogglePlay}
+              onDoubleClick={handleToggleFullscreen}
+              onLoadedMetadata={(e) => {
+                const vid = e.currentTarget;
+                setDuration(vid.duration || 0);
+                vid.volume = volume;
+                vid.muted = muted;
+                vid.playbackRate = playbackRate;
+                if (jassubRef.current) {
+                  jassubRef.current.resize(true).catch(() => undefined);
+                  syncJassubFrame(vid.currentTime);
+                }
+              }}
+              onTimeUpdate={(e) => {
+                const tSec = e.currentTarget.currentTime;
+                const dSec = e.currentTarget.duration || effectiveDuration;
+                setCurrentTime(tSec);
+                if (Math.abs(tSec - lastSavedSecRef.current) >= 3) {
+                  lastSavedSecRef.current = tSec;
                   onSaveProgress({
                     episodeId: episode.id,
-                    positionSec: effectiveDuration,
-                    durationSec: effectiveDuration,
-                    completed: true,
+                    positionSec: tSec,
+                    durationSec: dSec,
+                    completed: dSec > 0 && tSec / dSec >= 0.9,
                   });
-                }}
-                className="w-full h-full object-contain cursor-pointer"
-              />
+                }
+              }}
+              onPlay={() => {
+                setIsPlaying(true);
+                wakeControls();
+              }}
+              onPause={() => {
+                setIsPlaying(false);
+                setControlsVisible(true);
+              }}
+              onEnded={() => {
+                setIsPlaying(false);
+                setControlsVisible(true);
+                onSaveProgress({
+                  episodeId: episode.id,
+                  positionSec: effectiveDuration,
+                  durationSec: effectiveDuration,
+                  completed: true,
+                });
+              }}
+              className="w-full h-full object-contain cursor-pointer"
+            />
 
-              {loadingStream && (
-                <div className="absolute inset-0 bg-[#0A0A0A]/85 flex items-center justify-center">
-                  <span className="font-mono text-xs text-[#F5F5F0]/80">{t.player.loadingStream}</span>
-                </div>
-              )}
-
-              {streamError && (
-                <div className="absolute inset-0 bg-[#0A0A0A]/90 flex flex-col items-center justify-center p-6 text-center">
-                  <p className="text-sm text-[#D90429] mb-2">{streamError}</p>
-                  <button
-                    type="button"
-                    onClick={() => setTransportMode((m) => (m === 'hls' ? 'mp4' : 'hls'))}
-                    className="px-4 py-2 bg-[#F5F5F0] text-[#0A0A0A] text-xs font-semibold cursor-pointer"
-                  >
-                    {t.player.switchToMp4}
-                  </button>
-                </div>
-              )}
-
-              {/* Custom Subtitle Overlay (.ass / .vtt) */}
-              {subLang !== 'off' && activeCues.length > 0 && (
-                <div
-                  data-testid="subtitle-overlay"
-                  className="pointer-events-none absolute inset-x-4 bottom-8 flex flex-col items-center gap-2 text-center"
-                >
-                  {activeCues.map((cue) => (
-                    <div
-                      key={cue.id}
-                      style={{ fontSize: `${subFontSize}px` }}
-                      className={`px-4 py-1.5 leading-snug whitespace-pre-line max-w-3xl ${
-                        cue.isFlashNote
-                          ? 'bg-[#D90429] text-[#F5F5F0] font-display font-semibold tracking-wide border border-[#F5F5F0]/40'
-                          : 'bg-[#0A0A0A]/82 text-[#F5F5F0] font-sans font-medium'
-                      }`}
-                    >
-                      {cue.speaker && (
-                        <span className="block font-mono text-[11px] uppercase tracking-wider text-[#E0A800] mb-0.5">
-                          {cue.speaker}
-                        </span>
-                      )}
-                      {cue.text}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {(inOpWindow || inEdWindow) && (
-                <button
-                  type="button"
-                  onClick={handleSkipOpEd}
-                  className="absolute right-4 bottom-4 px-4 py-2 bg-[#F5F5F0] text-[#0A0A0A] text-xs font-semibold hover:bg-[#E0A800] transition-colors cursor-pointer"
-                >
-                  {inOpWindow ? t.player.skipOp : t.player.skipEd}
-                </button>
-              )}
-
-              {resumeBannerSec !== null && (
-                <div className="absolute left-4 bottom-4 flex items-center gap-3 bg-[#0A0A0A]/92 border border-[#E0A800]/60 px-4 py-2.5 text-xs">
-                  <span className="font-mono text-[#F5F5F0]">
-                    {t.player.resumeFrom} {formatDuration(resumeBannerSec)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleSeek(resumeBannerSec);
-                      setResumeBannerSec(null);
-                    }}
-                    className="px-2.5 py-1 bg-[#E0A800] text-[#0A0A0A] font-semibold cursor-pointer"
-                  >
-                    {t.player.jumpTo}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setResumeBannerSec(null)}
-                    className="text-[#F5F5F0]/60 hover:text-[#F5F5F0] cursor-pointer"
-                  >
-                    {t.player.dismiss}
-                  </button>
-                </div>
-              )}
+            {/* Top subtle Shaft vignette header with Arc Logo on Top-Right */}
+            <div
+              className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between px-4 sm:px-6 pt-3.5 pb-10 bg-gradient-to-b from-black/80 via-black/35 to-transparent transition-opacity duration-300 ${
+                showOverlayBar ? 'opacity-100' : 'opacity-0'
+              }`}
+            >
+              <div className="flex items-center gap-3 font-mono text-[11px] tracking-widest uppercase text-white/85 pt-1">
+                <span className="rounded border border-white/35 bg-black/75 px-2 py-0.5 text-white">
+                  {episode.code}
+                </span>
+                <span className="truncate max-w-[240px] sm:max-w-md">{epCopy.title}</span>
+              </div>
+              <div className="hidden sm:block">
+                <ArcLogoBadge arc={arc} size="sm" />
+              </div>
             </div>
 
-            {/* Player Control Bar */}
-            <div className="bg-[#111111] border-t border-[#F5F5F0]/15 p-3 sm:p-4 space-y-3">
-              <div className="flex items-center gap-3">
-                <span data-testid="timecode-readout" className="font-mono text-xs text-[#E0A800] shrink-0">
+            {loadingStream && (
+              <div className="absolute inset-0 z-30 bg-black/90 flex items-center justify-center">
+                <span className="font-mono text-xs tracking-widest uppercase text-white/85">
+                  {t.player.loadingStream}
+                </span>
+              </div>
+            )}
+
+            {streamError && (
+              <div className="absolute inset-0 z-30 bg-black/92 flex flex-col items-center justify-center p-6 text-center">
+                <p className="text-sm text-white mb-3">{streamError}</p>
+                <button
+                  type="button"
+                  onClick={() => setTransportMode((m) => (m === 'hls' ? 'mp4' : 'hls'))}
+                  className="px-4 py-2 rounded-md bg-white text-black text-xs font-semibold cursor-pointer hover:bg-neutral-200 hover:-translate-y-0.5 transition-all duration-200"
+                >
+                  {t.player.switchToMp4}
+                </button>
+              </div>
+            )}
+
+            {/* VTT / Fallback Subtitle Overlay (hidden when JASSUB libass canvas is active) */}
+            {subLang !== 'off' && !assActive && activeCues.length > 0 && (
+              <div
+                data-testid="subtitle-overlay"
+                className={`pointer-events-none absolute inset-x-4 z-10 flex flex-col items-center gap-2 text-center transition-all duration-300 ${
+                  showOverlayBar ? 'bottom-28 sm:bottom-24' : 'bottom-8'
+                }`}
+              >
+                {activeCues.map((cue) => (
+                  <div
+                    key={cue.id}
+                    style={{ fontSize: `${subFontSize}px` }}
+                    className="px-4 py-1.5 rounded-md leading-snug whitespace-pre-line max-w-3xl bg-black/82 text-white font-sans font-medium border border-white/15"
+                  >
+                    {cue.speaker && (
+                      <span className="block font-mono text-[11px] uppercase tracking-wider mb-0.5 text-white/70">
+                        {cue.speaker}
+                      </span>
+                    )}
+                    {cue.text}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {resumeBannerSec !== null && (
+              <div
+                className={`absolute left-4 z-20 flex items-center gap-3 rounded-lg bg-black/92 border border-white/35 px-4 py-2 text-xs transition-all duration-300 ${
+                  showOverlayBar ? 'bottom-28 sm:bottom-24' : 'bottom-6'
+                }`}
+              >
+                <span className="font-mono text-white">
+                  {t.player.resumeFrom} {formatDuration(resumeBannerSec)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSeek(resumeBannerSec);
+                    setResumeBannerSec(null);
+                  }}
+                  className="px-2.5 py-1 rounded bg-white text-black font-semibold cursor-pointer hover:bg-neutral-200 transition-colors"
+                >
+                  {t.player.jumpTo}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResumeBannerSec(null)}
+                  className="text-white/60 hover:text-white cursor-pointer"
+                >
+                  {t.player.dismiss}
+                </button>
+              </div>
+            )}
+
+            {/* SHAFT Black & White Bottom Overlay Control Bar */}
+            <div
+              data-testid="player-overlay-controls"
+              className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/80 to-transparent pt-12 pb-3 px-3 sm:px-5 transition-opacity duration-300 ${
+                showOverlayBar ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              }`}
+            >
+              {/* Subtitle Settings Monochrome Popover anchored above overlay bar */}
+              {showSubPanel && (
+                <div className="mb-3 rounded-lg bg-black/95 border border-white/30 p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs text-white shadow-xl">
+                  <div>
+                    <label htmlFor="sub-lang-select" className="block font-mono text-white/65 mb-1.5">
+                      {t.player.subLangLabel}
+                    </label>
+                    <select
+                      id="sub-lang-select"
+                      value={subLang}
+                      onChange={(e) => setSubLang(e.target.value as 'vi' | 'en' | 'ja' | 'off')}
+                      className="w-full rounded-md bg-black border border-white/25 px-3 py-1.5 text-white focus:outline-none focus:border-white cursor-pointer"
+                    >
+                      <option value="vi">Tiếng Việt (ASS · JASSUB)</option>
+                      <option value="en">English (VTT)</option>
+                      <option value="ja">日本語 (VTT)</option>
+                      <option value="off">{t.player.subOff}</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label htmlFor="sub-size-range" className="block font-mono text-white/65 mb-1.5">
+                      {t.player.subSizeLabel}: {subFontSize}px
+                    </label>
+                    <input
+                      id="sub-size-range"
+                      type="range"
+                      min={16}
+                      max={32}
+                      step={2}
+                      value={subFontSize}
+                      onChange={(e) => setSubFontSize(Number(e.target.value))}
+                      className="w-full accent-white cursor-pointer"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between font-mono text-white/65 mb-1.5">
+                      <span>
+                        {t.player.subOffsetLabel}: {subOffsetMs > 0 ? `+${subOffsetMs}` : subOffsetMs}ms
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSubOffsetMs(0)}
+                        className="inline-flex items-center gap-1 text-white hover:underline cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        0ms
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSubOffsetMs((v) => Math.max(-2000, v - 100))}
+                        className="flex-1 py-1 rounded-md bg-black border border-white/25 hover:bg-white hover:text-black transition-all duration-200 cursor-pointer font-mono"
+                      >
+                        -100ms
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSubOffsetMs((v) => Math.min(2000, v + 100))}
+                        className="flex-1 py-1 rounded-md bg-black border border-white/25 hover:bg-white hover:text-black transition-all duration-200 cursor-pointer font-mono"
+                      >
+                        +100ms
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Monochrome Progress Bar */}
+              <div className="relative flex items-center gap-3 mb-2.5">
+                <span
+                  data-testid="timecode-readout"
+                  className="font-mono text-[11px] sm:text-xs text-white shrink-0 tabular-nums"
+                >
                   {formatTimecode(currentTime, DEFAULT_FPS)}
                 </span>
-                <input
-                  aria-label="Video seek timeline"
-                  type="range"
-                  min={0}
-                  max={effectiveDuration}
-                  step={0.04}
-                  value={Math.min(currentTime, effectiveDuration)}
-                  onChange={(e) => handleSeek(Number(e.target.value))}
-                  className="w-full accent-[#D90429] cursor-pointer h-1.5"
-                />
-                <span className="font-mono text-xs text-[#F5F5F0]/60 shrink-0">
+
+                <div className="relative flex-1 h-4 flex items-center group/scrub">
+                  <div className="w-full h-[3px] group-hover/scrub:h-[5px] rounded-full transition-all bg-white/25 overflow-hidden">
+                    <div
+                      className="h-full bg-white rounded-full"
+                      style={{ width: `${progressPct}%` }}
+                    />
+                  </div>
+                  <input
+                    aria-label="Video seek timeline"
+                    type="range"
+                    min={0}
+                    max={effectiveDuration}
+                    step={0.04}
+                    value={Math.min(currentTime, effectiveDuration)}
+                    onChange={(e) => handleSeek(Number(e.target.value))}
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  />
+                </div>
+
+                <span className="font-mono text-[11px] sm:text-xs text-white/70 shrink-0 tabular-nums">
                   {formatDuration(effectiveDuration)}
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2">
+              {/* Monochrome Controls Row (Black & White) */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                  {/* Play / Pause - Stark White Block */}
                   <button
                     type="button"
                     aria-label={isPlaying ? t.player.pause : t.player.play}
                     onClick={handleTogglePlay}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#D90429] text-[#F5F5F0] text-xs font-semibold hover:bg-[#b50322] transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white text-black text-xs font-semibold hover:bg-neutral-200 hover:scale-[1.03] active:scale-100 transition-all duration-200 cursor-pointer"
                   >
-                    {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-current" />}
-                    {isPlaying ? t.player.pause : t.player.play}
+                    {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+                    <span className="hidden sm:inline">{isPlaying ? t.player.pause : t.player.play}</span>
                   </button>
 
-                  <div className="flex items-center border border-[#F5F5F0]/20 bg-[#181818]">
+                  {/* -5s / +5s Seek Buttons */}
+                  <div className="flex items-center rounded-md overflow-hidden border border-white/25 bg-black/75 text-white">
                     <button
                       type="button"
-                      aria-label={t.player.stepBackTitle}
-                      title={t.player.stepBackTitle}
-                      onClick={() => handleStepFrame(-1)}
-                      className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-mono text-[#F5F5F0] hover:bg-[#242424] cursor-pointer"
+                      data-testid="seek-back-5s"
+                      aria-label={t.player.seekBack5Title}
+                      title={t.player.seekBack5Title}
+                      onClick={() => handleSeek(currentTime - 5)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-mono hover:bg-white hover:text-black transition-all duration-200 cursor-pointer"
                     >
-                      <StepBack className="w-3.5 h-3.5" />
-                      -1F
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      -5s
                     </button>
-                    <span
-                      data-testid="frame-counter"
-                      className="px-2.5 py-2 text-xs font-mono text-[#E0A800] border-x border-[#F5F5F0]/15"
-                    >
-                      FRAME {String(currentFrame).padStart(5, '0')}
-                    </span>
+                    <span className="w-px h-4 bg-white/20" aria-hidden="true" />
                     <button
                       type="button"
-                      aria-label={t.player.stepFwdTitle}
-                      title={t.player.stepFwdTitle}
-                      onClick={() => handleStepFrame(1)}
-                      className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-mono text-[#F5F5F0] hover:bg-[#242424] cursor-pointer"
+                      data-testid="seek-fwd-5s"
+                      aria-label={t.player.seekFwd5Title}
+                      title={t.player.seekFwd5Title}
+                      onClick={() => handleSeek(currentTime + 5)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-mono hover:bg-white hover:text-black transition-all duration-200 cursor-pointer"
                     >
-                      +1F
-                      <StepForward className="w-3.5 h-3.5" />
+                      +5s
+                      <RotateCw className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={handleSkipOpEd}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#F5F5F0]/18 text-xs font-medium text-[#F5F5F0]/85 hover:border-[#F5F5F0] cursor-pointer"
-                  >
-                    <FastForward className="w-3.5 h-3.5" />
-                    {t.player.skipOpEd}
-                  </button>
-
-                  <div className="hidden sm:flex items-center gap-2 pl-1">
+                  {/* Volume Control (White Track) */}
+                  <div className="hidden sm:flex items-center gap-1.5 pl-1">
                     <button
                       type="button"
                       aria-label={muted ? 'Unmute' : 'Mute'}
@@ -614,7 +849,7 @@ export function MonogatariPlayer({
                         setMuted(next);
                         if (videoRef.current) videoRef.current.muted = next;
                       }}
-                      className="p-1.5 text-[#F5F5F0]/75 hover:text-[#F5F5F0] cursor-pointer"
+                      className="p-1.5 rounded-md text-white/85 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
                     >
                       {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                     </button>
@@ -634,50 +869,26 @@ export function MonogatariPlayer({
                           videoRef.current.muted = val === 0;
                         }
                       }}
-                      className="w-16 accent-[#E0A800] cursor-pointer"
+                      className="w-16 accent-white cursor-pointer"
                     />
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                {/* Right Monochrome Utility Cluster */}
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                   <button
                     type="button"
+                    data-testid="subtitles-toggle-btn"
                     onClick={() => setShowSubPanel((s) => !s)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-2 border text-xs font-medium cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-medium hover:scale-[1.03] active:scale-100 transition-all duration-200 cursor-pointer ${
                       showSubPanel || subLang !== 'off'
-                        ? 'border-[#E0A800] text-[#E0A800]'
-                        : 'border-[#F5F5F0]/18 text-[#F5F5F0]/75'
+                        ? 'bg-white text-black border-white'
+                        : 'bg-black/70 text-white border-white/25 hover:border-white'
                     }`}
                   >
                     <Subtitles className="w-3.5 h-3.5" />
-                    {t.player.subtitles} ({subLang === 'off' ? t.player.subOff : subLang.toUpperCase()})
+                    <span>{subLang === 'off' ? t.player.subOff : subLang.toUpperCase()}</span>
                   </button>
-
-                  <label htmlFor="quality-select" className="sr-only">
-                    {t.player.qualityLabel}
-                  </label>
-                  <select
-                    id="quality-select"
-                    value={transportMode === 'mp4' ? 'mp4' : String(selectedQuality)}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (val === 'mp4') {
-                        setTransportMode('mp4');
-                      } else {
-                        if (transportMode !== 'hls') setTransportMode('hls');
-                        handleQualityChange(Number(val));
-                      }
-                    }}
-                    className="bg-[#181818] border border-[#F5F5F0]/18 px-2.5 py-2 text-xs font-mono text-[#F5F5F0]"
-                  >
-                    <option value="-1">HLS Auto</option>
-                    {qualityLevels.map((lvl) => (
-                      <option key={lvl.index} value={lvl.index}>
-                        HLS {lvl.label}
-                      </option>
-                    ))}
-                    <option value="mp4">MP4 Range</option>
-                  </select>
 
                   <label htmlFor="speed-select" className="sr-only">
                     {t.player.speedLabel}
@@ -690,7 +901,7 @@ export function MonogatariPlayer({
                       setPlaybackRate(rate);
                       if (videoRef.current) videoRef.current.playbackRate = rate;
                     }}
-                    className="bg-[#181818] border border-[#F5F5F0]/18 px-2 py-2 text-xs font-mono text-[#F5F5F0]"
+                    className="rounded-md bg-black/80 border border-white/25 px-2 py-1.5 text-[11px] font-mono text-white focus:outline-none focus:border-white cursor-pointer hover:border-white/60 transition-colors"
                   >
                     <option value={0.5}>0.5x</option>
                     <option value={1}>1.0x</option>
@@ -703,93 +914,26 @@ export function MonogatariPlayer({
                     type="button"
                     aria-label={theaterMode ? t.player.theaterExit : t.player.theaterEnter}
                     onClick={() => setTheaterMode((v) => !v)}
-                    className="p-2 border border-[#F5F5F0]/18 text-[#F5F5F0]/80 hover:text-[#F5F5F0] cursor-pointer"
+                    className="p-1.5 rounded-md border border-white/25 bg-black/70 text-white hover:bg-white hover:text-black hover:scale-[1.03] transition-all duration-200 cursor-pointer"
                   >
-                    {theaterMode ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                    {theaterMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
                   </button>
 
                   <button
                     type="button"
+                    aria-label={t.player.fullscreen}
                     onClick={handleToggleFullscreen}
-                    className="px-2.5 py-2 border border-[#F5F5F0]/18 text-xs font-mono text-[#F5F5F0]/80 hover:text-[#F5F5F0] cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-white/25 bg-black/70 text-[11px] font-mono text-white hover:bg-white hover:text-black hover:scale-[1.03] transition-all duration-200 cursor-pointer"
                   >
-                    {t.player.fullscreen}
+                    <Maximize className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
-
-              {showSubPanel && (
-                <div className="border-t border-[#F5F5F0]/12 pt-3 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-                  <div>
-                    <label htmlFor="sub-lang-select" className="block font-mono text-[#F5F5F0]/60 mb-1.5">
-                      {t.player.subLangLabel}
-                    </label>
-                    <select
-                      id="sub-lang-select"
-                      value={subLang}
-                      onChange={(e) => setSubLang(e.target.value as 'vi' | 'en' | 'ja' | 'off')}
-                      className="w-full bg-[#181818] border border-[#F5F5F0]/20 px-3 py-2 text-[#F5F5F0]"
-                    >
-                      <option value="vi">Tiếng Việt (ASS/VTT)</option>
-                      <option value="en">English (VTT)</option>
-                      <option value="ja">日本語 (VTT)</option>
-                      <option value="off">{t.player.subOff}</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label htmlFor="sub-size-range" className="block font-mono text-[#F5F5F0]/60 mb-1.5">
-                      {t.player.subSizeLabel}: {subFontSize}px
-                    </label>
-                    <input
-                      id="sub-size-range"
-                      type="range"
-                      min={16}
-                      max={32}
-                      step={2}
-                      value={subFontSize}
-                      onChange={(e) => setSubFontSize(Number(e.target.value))}
-                      className="w-full accent-[#E0A800]"
-                    />
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between font-mono text-[#F5F5F0]/60 mb-1.5">
-                      <span>
-                        {t.player.subOffsetLabel}: {subOffsetMs > 0 ? `+${subOffsetMs}` : subOffsetMs}ms
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setSubOffsetMs(0)}
-                        className="inline-flex items-center gap-1 text-[#E0A800] hover:underline cursor-pointer"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        0ms
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setSubOffsetMs((v) => Math.max(-2000, v - 100))}
-                        className="flex-1 py-1.5 bg-[#181818] border border-[#F5F5F0]/20 hover:border-[#F5F5F0] cursor-pointer font-mono"
-                      >
-                        -100ms
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSubOffsetMs((v) => Math.min(2000, v + 100))}
-                        className="flex-1 py-1.5 bg-[#181818] border border-[#F5F5F0]/20 hover:border-[#F5F5F0] cursor-pointer font-mono"
-                      >
-                        +100ms
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
             </div>
           </div>
 
-          <div className="mt-6 border border-[#F5F5F0]/15 bg-[#121212] p-6">
+          {/* Episode Synopsis Card (Flash Frame Notes removed) */}
+          <div className="mt-6 rounded-lg border border-[#F5F5F0]/15 bg-[#121212] p-6">
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-5 border-b border-[#F5F5F0]/12">
               <div>
                 <div className="font-mono text-xs text-[#E0A800] mb-1">
@@ -814,9 +958,9 @@ export function MonogatariPlayer({
                       completed: !isCompleted,
                     })
                   }
-                  className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold border cursor-pointer transition-colors ${
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold border cursor-pointer hover:-translate-y-0.5 transition-all duration-200 ${
                     isCompleted
-                      ? 'bg-[#E0A800] text-[#0A0A0A] border-[#E0A800]'
+                      ? 'bg-[#E0A800] text-[#0A0A0A] border-[#E0A800] shadow-[0_4px_14px_rgba(224,168,0,0.28)]'
                       : 'bg-[#181818] text-[#F5F5F0] border-[#F5F5F0]/25 hover:border-[#F5F5F0]'
                   }`}
                 >
@@ -826,24 +970,11 @@ export function MonogatariPlayer({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-5">
-              <div>
-                <h2 className="font-mono text-xs uppercase tracking-wider text-[#F5F5F0]/55 mb-2">
-                  {t.player.synopsisTitle}
-                </h2>
-                <p className="text-sm text-[#F5F5F0]/80 leading-relaxed">{epCopy.synopsis}</p>
-              </div>
-              <div className="border border-[#F5F5F0]/12 bg-[#0D0D0D] p-4">
-                <div className="font-mono text-xs text-[#D90429] mb-1.5">
-                  {t.player.flashNoteTitle}
-                </div>
-                <p className="text-xs text-[#F5F5F0]/75 leading-relaxed mb-3">
-                  {epCopy.flashFrameNote}
-                </p>
-                <div className="font-mono text-[11px] text-[#F5F5F0]/50 truncate">
-                  R2 HLS Key: {episode.r2HlsKey}
-                </div>
-              </div>
+            <div className="pt-5">
+              <h2 className="font-mono text-xs uppercase tracking-wider text-[#F5F5F0]/55 mb-2">
+                {t.player.synopsisTitle}
+              </h2>
+              <p className="text-sm text-[#F5F5F0]/80 leading-relaxed max-w-3xl">{epCopy.synopsis}</p>
             </div>
 
             <div className="mt-6 pt-5 border-t border-[#F5F5F0]/12 flex flex-wrap items-center justify-between gap-4">
@@ -851,7 +982,7 @@ export function MonogatariPlayer({
                 <button
                   type="button"
                   onClick={() => onSelectEpisode(prevEpisode.id)}
-                  className="inline-flex items-center gap-2 text-xs font-medium text-[#F5F5F0]/75 hover:text-[#F5F5F0] cursor-pointer"
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium text-[#F5F5F0]/75 hover:text-[#F5F5F0] hover:bg-[#F5F5F0]/[0.06] hover:-translate-y-0.5 transition-all duration-200 cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4" />
                   {t.player.prevPrefix}: {prevEpisode.code} —{' '}
@@ -870,7 +1001,7 @@ export function MonogatariPlayer({
                   type="button"
                   data-testid="auto-next-button"
                   onClick={() => onSelectEpisode(nextEpisode.id)}
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-[#F5F5F0] text-[#0A0A0A] text-xs font-semibold hover:bg-[#E0A800] transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[#F5F5F0] text-[#0A0A0A] text-xs font-semibold hover:bg-[#E0A800] hover:-translate-y-0.5 hover:shadow-[0_6px_18px_rgba(224,168,0,0.26)] transition-all duration-200 cursor-pointer"
                 >
                   <SkipForward className="w-4 h-4" />
                   {t.player.nextPrefix} ({activeOrderName}): {nextEpisode.code}
@@ -883,7 +1014,7 @@ export function MonogatariPlayer({
 
         {/* Dynamic Auto-Next Queue Sidebar */}
         <aside className={theaterMode ? 'w-full' : 'lg:col-span-4 xl:col-span-3'}>
-          <div className="border border-[#F5F5F0]/15 bg-[#121212] p-4 sm:p-5 space-y-5">
+          <div className="rounded-lg border border-[#F5F5F0]/15 bg-[#121212] p-4 sm:p-5 space-y-5">
             <WatchOrderSwitcher
               value={watchOrder}
               lang={lang}
@@ -903,48 +1034,127 @@ export function MonogatariPlayer({
 
               <div
                 data-testid="player-queue"
-                className="space-y-2 max-h-[540px] overflow-y-auto pr-1"
+                className="space-y-3 max-h-[580px] overflow-y-auto pr-1"
               >
-                {orderedQueue.map((item, idx) => {
-                  const isCurrent = item.id === episode.id;
-                  const isNext = nextEpisode?.id === item.id;
-                  const done = Boolean(progress[item.id]?.completed);
-                  const itemTitle =
-                    lang === 'en' && EPISODE_TRANSLATIONS_EN[item.id]
-                      ? EPISODE_TRANSLATIONS_EN[item.id].title
-                      : item.title;
+                {seasonGroups.map(({ saga, items }) => {
+                  const isExpanded = Boolean(expandedSeasons[saga.id]);
+                  const hasActiveEpisode = items.some((entry) => entry.episode.id === episode.id);
+                  const watchedInSeason = items.filter((entry) =>
+                    Boolean(progress[entry.episode.id]?.completed)
+                  ).length;
 
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-queue-ep={item.id}
-                      onClick={() => onSelectEpisode(item.id)}
-                      className={`w-full text-left p-3 border transition-colors cursor-pointer ${
-                        isCurrent
-                          ? 'bg-[#D90429] text-[#F5F5F0] border-[#D90429]'
-                          : isNext
-                            ? 'bg-[#1D1A12] text-[#F5F5F0] border-[#E0A800]/60 hover:border-[#E0A800]'
-                            : 'bg-[#161616] text-[#F5F5F0]/85 border-[#F5F5F0]/10 hover:border-[#F5F5F0]/35'
+                    <div
+                      key={saga.id}
+                      data-testid={`queue-season-${saga.id}`}
+                      className={`rounded-lg border overflow-hidden transition-colors ${
+                        hasActiveEpisode
+                          ? 'border-[#E0A800]/45 bg-[#15130E]'
+                          : 'border-[#F5F5F0]/12 bg-[#141414]'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 font-mono text-[11px] mb-1">
-                        <span className={isCurrent ? 'text-[#F5F5F0]' : 'text-[#E0A800]'}>
-                          {String(idx + 1).padStart(2, '0')} · {item.code}
-                        </span>
-                        <span className="opacity-75">
-                          {isCurrent
-                            ? t.player.nowPlaying
-                            : isNext
-                              ? t.player.upNext
-                              : done
-                                ? t.catalog.watchedBadge
-                                : formatDuration(item.durationSec)}
-                        </span>
-                      </div>
-                      <div className="text-xs font-semibold leading-snug truncate">{itemTitle}</div>
-                      <div className="text-[11px] opacity-70 truncate mt-0.5">{item.heroine}</div>
-                    </button>
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() =>
+                          setExpandedSeasons((prev) => ({
+                            ...prev,
+                            [saga.id]: !prev[saga.id],
+                          }))
+                        }
+                        className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#F5F5F0]/[0.05] transition-colors cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            {hasActiveEpisode && (
+                              <span
+                                className="w-1.5 h-1.5 rounded-full bg-[#D90429] shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="font-display text-sm font-semibold text-[#F5F5F0] truncate">
+                              {saga.title}
+                            </span>
+                          </div>
+                          <div className="font-mono text-[10px] text-[#F5F5F0]/50 truncate mt-0.5">
+                            {saga.japaneseTitle}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono text-[11px] text-[#E0A800] bg-black/50 border border-[#F5F5F0]/12 rounded px-1.5 py-0.5">
+                            {watchedInSeason > 0 ? `${watchedInSeason}/` : ''}
+                            {items.length} {t.player.episodesUnit}
+                          </span>
+                          <ChevronDown
+                            className={`w-4 h-4 text-[#F5F5F0]/70 transition-transform duration-200 ${
+                              isExpanded ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </div>
+                      </button>
+
+                      {isExpanded && (
+                        <div className="p-2 pt-0.5 space-y-1.5 border-t border-[#F5F5F0]/10">
+                          {items.map(({ episode: item, globalIndex }) => {
+                            const isCurrent = item.id === episode.id;
+                            const isNext = nextEpisode?.id === item.id;
+                            const done = Boolean(progress[item.id]?.completed);
+                            const itemTitle =
+                              lang === 'en' && EPISODE_TRANSLATIONS_EN[item.id]
+                                ? EPISODE_TRANSLATIONS_EN[item.id].title
+                                : item.title;
+                            const itemThumb = item.thumbnailUrl || arcById.get(item.arcId)?.coverImage;
+
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                data-queue-ep={item.id}
+                                onClick={() => onSelectEpisode(item.id)}
+                                className={`w-full text-left p-2 rounded-md border transition-all duration-200 cursor-pointer flex items-center gap-2.5 hover:-translate-y-0.5 ${
+                                  isCurrent
+                                    ? 'bg-[#D90429] text-[#F5F5F0] border-[#D90429] shadow-[0_6px_16px_rgba(217,4,41,0.28)]'
+                                    : isNext
+                                      ? 'bg-[#1D1A12] text-[#F5F5F0] border-[#E0A800]/60 hover:border-[#E0A800]'
+                                      : 'bg-[#171717] text-[#F5F5F0]/85 border-[#F5F5F0]/10 hover:border-[#F5F5F0]/35 hover:bg-[#1D1D1D]'
+                                }`}
+                              >
+                                {itemThumb && (
+                                  <img
+                                    src={itemThumb}
+                                    alt={itemTitle}
+                                    className="w-10 h-14 rounded object-cover shrink-0 border border-[#F5F5F0]/20 bg-black"
+                                  />
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2 font-mono text-[10px] mb-0.5">
+                                    <span className={isCurrent ? 'text-[#F5F5F0]' : 'text-[#E0A800]'}>
+                                      {String(globalIndex + 1).padStart(2, '0')} · {item.code}
+                                    </span>
+                                    <span className="opacity-75 shrink-0">
+                                      {isCurrent
+                                        ? t.player.nowPlaying
+                                        : isNext
+                                          ? t.player.upNext
+                                          : done
+                                            ? t.catalog.watchedBadge
+                                            : formatDuration(item.durationSec)}
+                                    </span>
+                                  </div>
+                                  <div className="text-xs font-semibold leading-snug truncate">
+                                    {itemTitle}
+                                  </div>
+                                  <div className="text-[11px] opacity-70 truncate mt-0.5">
+                                    {item.heroine}
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -952,6 +1162,6 @@ export function MonogatariPlayer({
           </div>
         </aside>
       </div>
-    </main>
+    </motion.main>
   );
 }

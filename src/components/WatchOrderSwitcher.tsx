@@ -26,7 +26,7 @@ export function WatchOrderSwitcher({
         <div
           role="tablist"
           aria-label={t.orderSection.title}
-          className="grid grid-cols-3 border border-[#F5F5F0]/15 bg-[#121212]"
+          className="grid grid-cols-3 rounded-lg overflow-hidden border border-[#F5F5F0]/15 bg-[#0D0D0D] p-1 gap-1"
         >
           {WATCH_ORDERS.map((order) => {
             const selected = order.id === value;
@@ -44,13 +44,19 @@ export function WatchOrderSwitcher({
                 aria-label={localized.name}
                 type="button"
                 onClick={() => onChange(order.id)}
-                className={`px-1.5 py-2 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                className={`relative px-1.5 py-2 rounded-md text-[11px] font-medium transition-all duration-200 whitespace-nowrap cursor-pointer border ${
                   selected
-                    ? 'bg-[#D90429] text-[#F5F5F0] font-semibold'
-                    : 'text-[#F5F5F0]/70 hover:text-[#F5F5F0] hover:bg-[#1B1B1B]'
+                    ? 'bg-gradient-to-b from-[#1F1F1F] to-[#121212] text-[#F5F5F0] font-semibold border-[#E0A800]/75 shadow-[0_2px_10px_rgba(0,0,0,0.45)]'
+                    : 'border-transparent text-[#F5F5F0]/65 hover:text-[#F5F5F0] hover:bg-[#191919]'
                 }`}
               >
                 {compactLabel}
+                {selected && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-2.5 bottom-0.5 h-[2px] rounded-full bg-gradient-to-r from-[#D90429] via-[#E0A800] to-[#D90429]"
+                  />
+                )}
               </button>
             );
           })}
@@ -96,28 +102,34 @@ export function WatchOrderSwitcher({
                 aria-selected={selected}
                 type="button"
                 onClick={() => onChange(order.id)}
-                className={`text-left p-5 border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[#E0A800] ${
+                className={`relative overflow-hidden text-left p-5 rounded-lg border transition-all duration-200 cursor-pointer hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-2 focus-visible:outline-[#E0A800] ${
                   selected
-                    ? 'bg-[#F5F5F0] text-[#0A0A0A] border-[#F5F5F0]'
-                    : 'bg-[#141414] text-[#F5F5F0] border-[#F5F5F0]/15 hover:border-[#F5F5F0]/40'
+                    ? 'bg-gradient-to-br from-[#1B1B1B] via-[#141414] to-[#111111] text-[#F5F5F0] border-[#E0A800]/75 shadow-[0_12px_28px_rgba(0,0,0,0.45)]'
+                    : 'bg-[#141414] text-[#F5F5F0] border-[#F5F5F0]/15 hover:border-[#F5F5F0]/45 hover:bg-[#191919]'
                 }`}
               >
+                {selected && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#D90429] via-[#E0A800] to-[#F5F5F0]/60"
+                  />
+                )}
                 <div className="flex items-center justify-between gap-3 mb-2">
-                  <span className="font-mono text-xs font-semibold opacity-75">
+                  <span className="font-mono text-xs font-semibold text-[#F5F5F0]/75">
                     0{idx + 1} · {localized.badge}
                   </span>
                   <span
                     className={`font-mono text-xs ${
-                      selected ? 'text-[#D90429] font-semibold' : 'text-[#F5F5F0]/45'
+                      selected ? 'text-[#E0A800] font-semibold' : 'text-[#F5F5F0]/45'
                     }`}
                   >
                     {selected ? t.orderSection.active : t.orderSection.select}
                   </span>
                 </div>
-                <div className="font-display text-xl font-semibold leading-snug mb-1.5">
+                <div className="font-display text-xl font-semibold leading-snug mb-1.5 text-[#F5F5F0]">
                   {localized.name}
                 </div>
-                <p className={`text-xs leading-relaxed ${selected ? 'text-[#0A0A0A]/75' : 'text-[#F5F5F0]/65'}`}>
+                <p className={`text-xs leading-relaxed ${selected ? 'text-[#F5F5F0]/80' : 'text-[#F5F5F0]/65'}`}>
                   {localized.description}
                 </p>
               </button>

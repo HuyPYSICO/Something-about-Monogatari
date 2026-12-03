@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import { Check, Play, Search, SlidersHorizontal } from 'lucide-react';
 import {
   HEROINES,
@@ -20,7 +21,8 @@ import {
   type UiLanguage,
 } from '../lib/i18n';
 import type { WatchProgressRecord } from '../lib/store';
-import type { R2ConfigStatus } from '../lib/r2';
+import { ArcLogoBadge } from './ArcLogoBadge';
+import { ArcMotifFrame } from './ArcMotifFrame';
 import { WatchOrderSwitcher } from './WatchOrderSwitcher';
 
 interface CatalogHomeProps {
@@ -30,9 +32,7 @@ interface CatalogHomeProps {
   onLangChange: (lang: UiLanguage) => void;
   onWatchOrderChange: (order: WatchOrderId) => void;
   progress: Record<string, WatchProgressRecord>;
-  r2Status: R2ConfigStatus | null;
   onPlayEpisode: (episode: Episode, arc: StoryArc) => void;
-  onOpenGuide: () => void;
 }
 
 export function CatalogHome({
@@ -42,9 +42,7 @@ export function CatalogHome({
   onLangChange,
   onWatchOrderChange,
   progress,
-  r2Status,
   onPlayEpisode,
-  onOpenGuide,
 }: CatalogHomeProps) {
   const t = getUiText(lang);
   const [selectedSaga, setSelectedSaga] = useState<SagaId | 'all'>('all');
@@ -98,7 +96,7 @@ export function CatalogHome({
     if (lang === 'en' && EPISODE_TRANSLATIONS_EN[ep.id]) {
       return EPISODE_TRANSLATIONS_EN[ep.id];
     }
-    return { title: ep.title, synopsis: ep.synopsis, flashFrameNote: ep.flashFrameNote };
+    return { title: ep.title, synopsis: ep.synopsis };
   };
 
   const featuredArcCopy = featuredArc ? getArcCopy(featuredArc) : null;
@@ -108,26 +106,31 @@ export function CatalogHome({
     <main>
       {/* Hero Split Spotlight */}
       {featuredArc && featuredEpisode && featuredArcCopy && featuredEpCopy && (
-        <section className="mx-auto max-w-[1400px] px-4 sm:px-8 pt-6 pb-10">
+        <motion.section
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+          className="mx-auto max-w-[1400px] px-4 sm:px-8 pt-6 pb-10"
+        >
           {/* Language Switcher Utility Bar */}
-          <div className="flex items-center justify-between gap-4 pb-4 mb-5 border-b border-[#F5F5F0]/10">
-            <span className="text-xs font-mono text-[#F5F5F0]/60">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-[#F5F5F0]/10">
+            <span className="text-xs font-mono text-[#F5F5F0]/60 tracking-wide">
               {t.brand} · Monogatari Series Archive
             </span>
             <div
               role="group"
               aria-label={t.langSwitch.label}
-              className="inline-flex items-center border border-[#F5F5F0]/20 bg-[#121212]"
+              className="inline-flex items-center rounded-md overflow-hidden border border-[#F5F5F0]/20 bg-[#121212]"
             >
               <button
                 type="button"
                 data-testid="lang-vi-btn"
                 aria-pressed={lang === 'vi'}
                 onClick={() => onLangChange('vi')}
-                className={`px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-3 py-1.5 text-xs font-medium transition-all duration-200 cursor-pointer whitespace-nowrap ${
                   lang === 'vi'
                     ? 'bg-[#F5F5F0] text-[#0A0A0A] font-semibold'
-                    : 'text-[#F5F5F0]/70 hover:text-[#F5F5F0]'
+                    : 'text-[#F5F5F0]/70 hover:text-[#F5F5F0] hover:bg-[#1B1B1B]'
                 }`}
               >
                 Tiếng Việt
@@ -137,10 +140,10 @@ export function CatalogHome({
                 data-testid="lang-en-btn"
                 aria-pressed={lang === 'en'}
                 onClick={() => onLangChange('en')}
-                className={`px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-3 py-1.5 text-xs font-medium transition-all duration-200 cursor-pointer whitespace-nowrap ${
                   lang === 'en'
                     ? 'bg-[#F5F5F0] text-[#0A0A0A] font-semibold'
-                    : 'text-[#F5F5F0]/70 hover:text-[#F5F5F0]'
+                    : 'text-[#F5F5F0]/70 hover:text-[#F5F5F0] hover:bg-[#1B1B1B]'
                 }`}
               >
                 English
@@ -148,8 +151,8 @@ export function CatalogHome({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-            <div className="lg:col-span-6 flex flex-col justify-between border border-[#F5F5F0]/15 bg-[#121212] p-6 sm:p-10">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
+            <div className="lg:col-span-6 flex flex-col justify-between rounded-xl border border-[#F5F5F0]/15 bg-[#121212] p-6 sm:p-10">
               <div>
                 <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-[#E0A800] mb-4">
                   <span>
@@ -159,7 +162,7 @@ export function CatalogHome({
                   <span>{featuredArcCopy.chronologyEra}</span>
                 </div>
 
-                <h1 className="font-display text-4xl sm:text-5xl lg:text-[3.25rem] font-semibold tracking-tight text-[#F5F5F0] leading-[1.08] mb-3 text-balance">
+                <h1 className="font-display text-4xl sm:text-5xl lg:text-[3.35rem] font-semibold tracking-tight text-[#F5F5F0] leading-[1.06] mb-3 text-balance">
                   {featuredArc.title}
                 </h1>
                 <p className="font-mono text-sm text-[#F5F5F0]/60 mb-6">
@@ -186,51 +189,59 @@ export function CatalogHome({
                   <button
                     type="button"
                     onClick={() => onPlayEpisode(featuredEpisode, featuredArc)}
-                    className="inline-flex items-center gap-2.5 px-6 py-3 bg-[#D90429] text-[#F5F5F0] text-sm font-semibold hover:bg-[#b50322] transition-colors cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-2.5 px-6 py-3 rounded-md bg-[#D90429] text-[#F5F5F0] text-sm font-semibold hover:bg-[#b50322] hover:-translate-y-0.5 active:translate-y-0 hover:shadow-[0_8px_24px_rgba(217,4,41,0.38)] transition-all duration-200 cursor-pointer whitespace-nowrap"
                   >
                     <Play className="w-4 h-4 fill-current" />
                     {t.hero.playBtn} {featuredEpisode.code}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onOpenGuide}
-                    className="inline-flex items-center gap-2 px-5 py-3 border border-[#F5F5F0]/25 text-sm font-medium text-[#F5F5F0] hover:border-[#F5F5F0] transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    {t.hero.r2ArchBtn}
                   </button>
                 </div>
               </div>
             </div>
 
-            <div className="lg:col-span-6 relative border border-[#F5F5F0]/15 bg-[#121212] min-h-[280px] lg:min-h-[420px] overflow-hidden">
+            <div className="lg:col-span-6 relative rounded-xl border border-[#F5F5F0]/15 bg-[#0A0A0A] min-h-[340px] lg:min-h-[450px] overflow-hidden group flex items-center justify-center p-6">
+              {/* Blurred ambient Light Novel backdrop */}
               <img
-                src={featuredArc.coverImage}
-                alt={`${featuredArc.title} — ${featuredArc.heroine}`}
+                src={featuredEpisode.thumbnailUrl || featuredArc.coverImage}
+                alt=""
+                aria-hidden="true"
                 referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
+                className="absolute inset-0 w-full h-full object-cover blur-2xl scale-115 opacity-35"
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A] via-[#0A0A0A]/65 to-transparent" />
-              <div className="absolute bottom-0 left-0 right-0 p-6 flex items-end justify-between gap-4">
+              <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A] via-[#0A0A0A]/45 to-[#0A0A0A]/55" />
+
+              {/* Framed Portrait VOFAN Light Novel Cover */}
+              <div className="relative z-[5] h-[270px] sm:h-[330px] aspect-[3/4.2] rounded-lg overflow-hidden border border-[#F5F5F0]/30 shadow-[0_22px_50px_rgba(0,0,0,0.9)] transition-transform duration-700 group-hover:scale-[1.03]">
+                <img
+                  src={featuredEpisode.thumbnailUrl || featuredArc.coverImage}
+                  alt={`${featuredArc.title} — ${featuredArc.heroine}`}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+
+              {/* Symbolic Animal Motif Frame per Arc */}
+              <ArcMotifFrame arc={featuredArc} lang={lang} variant="hero" />
+
+              {/* Official Wiki Glowing Calligraphy Logo pinned in Top-Right Corner */}
+              <div className="absolute top-4 right-4 z-20">
+                <ArcLogoBadge arc={featuredArc} size="md" />
+              </div>
+
+              <div className="absolute bottom-0 left-0 right-0 z-20 p-6 pr-32 flex items-end justify-between gap-4 bg-gradient-to-t from-[#0A0A0A]/95 via-[#0A0A0A]/60 to-transparent">
                 <div>
                   <div className="font-mono text-xs text-[#E0A800] mb-1">
-                    {featuredEpCopy.flashFrameNote}
+                    {featuredEpisode.code} · {featuredArc.heroine}
                   </div>
                   <div className="font-display text-2xl font-semibold text-[#F5F5F0]">
                     {featuredEpCopy.title}
                   </div>
                 </div>
-                <div
-                  aria-hidden="true"
-                  className="font-display text-5xl font-bold text-[#F5F5F0]/90 border border-[#F5F5F0]/30 bg-[#0A0A0A]/80 px-4 py-2 leading-none"
-                >
-                  {featuredArc.kanjiMark}
-                </div>
               </div>
             </div>
           </div>
 
-          {/* 4-Column Structural Metric Strip below Hero Split */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 border border-t-0 border-[#F5F5F0]/15 bg-[#0F0F0F] divide-y lg:divide-y-0 lg:divide-x divide-[#F5F5F0]/12">
+          {/* 3-Column Structural Metric Strip below Hero Split */}
+          <div className="mt-5 grid grid-cols-1 sm:grid-cols-3 rounded-xl overflow-hidden border border-[#F5F5F0]/15 bg-[#0F0F0F] divide-y sm:divide-y-0 sm:divide-x divide-[#F5F5F0]/12">
             <div className="p-4 sm:p-5">
               <div className="text-xs text-[#F5F5F0]/55 mb-1">{t.hero.statArcs}</div>
               <div className="font-mono text-lg font-semibold text-[#F5F5F0]">
@@ -249,18 +260,8 @@ export function CatalogHome({
                 {t.hero.statProgressVal(completedCount, totalEpisodes)}
               </div>
             </div>
-            <div className="p-4 sm:p-5">
-              <div className="text-xs text-[#F5F5F0]/55 mb-1">{t.hero.statDelivery}</div>
-              <div className="font-mono text-lg font-semibold text-[#F5F5F0]">
-                {r2Status?.configured
-                  ? r2Status.streamMode === 'public'
-                    ? t.hero.deliveryPublic
-                    : t.hero.deliverySigned
-                  : t.hero.deliveryLocal}
-              </div>
-            </div>
           </div>
-        </section>
+        </motion.section>
       )}
 
       {/* Watch Order Switcher */}
@@ -291,7 +292,7 @@ export function CatalogHome({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t.catalog.searchPlaceholder}
-                className="w-full sm:w-64 pl-9 pr-3 py-2 bg-[#141414] border border-[#F5F5F0]/18 text-sm text-[#F5F5F0] placeholder:text-[#F5F5F0]/40 focus:outline-none focus:border-[#E0A800]"
+                className="w-full sm:w-64 pl-9 pr-3 py-2 rounded-md bg-[#141414] border border-[#F5F5F0]/18 text-sm text-[#F5F5F0] placeholder:text-[#F5F5F0]/40 focus:outline-none focus:border-[#E0A800] transition-colors"
               />
             </div>
 
@@ -304,7 +305,7 @@ export function CatalogHome({
                 id="heroine-filter"
                 value={selectedHeroine}
                 onChange={(e) => setSelectedHeroine(e.target.value as HeroineName | 'all')}
-                className="bg-[#141414] border border-[#F5F5F0]/18 text-sm text-[#F5F5F0] px-3 py-2 focus:outline-none focus:border-[#E0A800]"
+                className="rounded-md bg-[#141414] border border-[#F5F5F0]/18 text-sm text-[#F5F5F0] px-3 py-2 focus:outline-none focus:border-[#E0A800] transition-colors cursor-pointer"
               >
                 <option value="all">{t.catalog.allHeroines}</option>
                 {HEROINES.map((heroine) => (
@@ -321,17 +322,17 @@ export function CatalogHome({
         <div
           role="tablist"
           aria-label="Saga filter"
-          className="flex items-center gap-2 overflow-x-auto pb-4 mb-8 border-b border-[#F5F5F0]/12"
+          className="flex flex-wrap items-center gap-2 pb-4 mb-8 border-b border-[#F5F5F0]/12"
         >
           <button
             type="button"
             role="tab"
             aria-selected={selectedSaga === 'all'}
             onClick={() => setSelectedSaga('all')}
-            className={`px-4 py-2 text-xs sm:text-sm font-medium border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            className={`px-4 py-2 rounded-md text-xs sm:text-sm font-medium border whitespace-nowrap shrink-0 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 ${
               selectedSaga === 'all'
-                ? 'bg-[#F5F5F0] text-[#0A0A0A] border-[#F5F5F0] font-semibold'
-                : 'bg-[#121212] text-[#F5F5F0]/70 border-[#F5F5F0]/15 hover:text-[#F5F5F0]'
+                ? 'bg-[#F5F5F0] text-[#0A0A0A] border-[#F5F5F0] font-semibold shadow-[0_4px_14px_rgba(245,245,240,0.16)]'
+                : 'bg-[#121212] text-[#F5F5F0]/70 border-[#F5F5F0]/15 hover:text-[#F5F5F0] hover:border-[#F5F5F0]/40'
             }`}
           >
             {t.catalog.allSagas}
@@ -345,10 +346,10 @@ export function CatalogHome({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setSelectedSaga(saga.id)}
-                className={`px-4 py-2 text-xs sm:text-sm font-medium border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`px-4 py-2 rounded-md text-xs sm:text-sm font-medium border whitespace-nowrap shrink-0 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 ${
                   active
-                    ? 'bg-[#D90429] text-[#F5F5F0] border-[#D90429] font-semibold'
-                    : 'bg-[#121212] text-[#F5F5F0]/70 border-[#F5F5F0]/15 hover:text-[#F5F5F0]'
+                    ? 'bg-[#D90429] text-[#F5F5F0] border-[#D90429] font-semibold shadow-[0_4px_16px_rgba(217,4,41,0.34)]'
+                    : 'bg-[#121212] text-[#F5F5F0]/70 border-[#F5F5F0]/15 hover:text-[#F5F5F0] hover:border-[#F5F5F0]/40'
                 }`}
               >
                 {saga.title}
@@ -359,7 +360,7 @@ export function CatalogHome({
 
         {/* Empty State */}
         {orderedArcs.length === 0 ? (
-          <div className="border border-[#F5F5F0]/15 bg-[#121212] p-12 text-center">
+          <div className="rounded-lg border border-[#F5F5F0]/15 bg-[#121212] p-12 text-center">
             <div className="font-display text-2xl text-[#F5F5F0] mb-2">{t.catalog.emptyTitle}</div>
             <p className="text-sm text-[#F5F5F0]/60 mb-6">{t.catalog.emptyDesc}</p>
             <button
@@ -369,7 +370,7 @@ export function CatalogHome({
                 setSelectedHeroine('all');
                 setSearchQuery('');
               }}
-              className="px-5 py-2.5 bg-[#F5F5F0] text-[#0A0A0A] text-xs font-semibold cursor-pointer"
+              className="px-5 py-2.5 rounded-md bg-[#F5F5F0] text-[#0A0A0A] text-xs font-semibold hover:bg-[#E0A800] hover:-translate-y-0.5 transition-all duration-200 cursor-pointer"
             >
               {t.catalog.resetFilters}
             </button>
@@ -382,43 +383,60 @@ export function CatalogHome({
               const arcCopy = getArcCopy(arc);
 
               return (
-                <article
+                <motion.article
                   key={arc.id}
                   data-arc-id={arc.id}
-                  className="border border-[#F5F5F0]/15 bg-[#121212] flex flex-col justify-between"
+                  initial={{ opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.35, delay: Math.min(index * 0.04, 0.28) }}
+                  className="rounded-lg overflow-hidden border border-[#F5F5F0]/15 bg-[#121212] flex flex-col justify-between hover:border-[#F5F5F0]/35 hover:shadow-[0_14px_32px_rgba(0,0,0,0.45)] transition-all duration-300"
                 >
                   <div>
-                    <div className="relative h-48 overflow-hidden border-b border-[#F5F5F0]/12 bg-[#0A0A0A]">
+                    <div className="relative h-64 sm:h-[268px] overflow-hidden border-b border-[#F5F5F0]/12 bg-[#0A0A0A] group">
+                      {/* Ambient Light Novel Cover Backdrop */}
                       <img
                         src={arc.coverImage}
-                        alt={`${arc.title} — ${arc.heroine}`}
+                        alt=""
+                        aria-hidden="true"
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover opacity-80"
+                        className="absolute inset-0 w-full h-full object-cover blur-xl scale-115 opacity-30 transition-transform duration-700 group-hover:scale-125"
                       />
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A] via-[#0A0A0A]/40 to-transparent" />
-                      <div className="absolute top-4 left-4 right-4 flex items-start justify-between gap-4">
-                        <span className="font-mono text-xs bg-[#0A0A0A]/90 text-[#F5F5F0] px-2.5 py-1 border border-[#F5F5F0]/20">
+                      <div className="absolute inset-0 bg-gradient-to-r from-[#0A0A0A]/75 via-[#0A0A0A]/55 to-[#0A0A0A]/85" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A]/95 via-transparent to-[#0A0A0A]/45" />
+
+                      {/* Symbolic Oddity Animal Frame */}
+                      <ArcMotifFrame arc={arc} lang={lang} variant="card" />
+
+                      {/* Top bar: Index Tag & Official Glowing Wiki Logo */}
+                      <div className="absolute top-3.5 left-3.5 right-3.5 z-20 flex items-start justify-between gap-4">
+                        <span className="rounded-md font-mono text-xs bg-[#0A0A0A]/88 backdrop-blur-sm text-[#F5F5F0] px-2.5 py-1 border border-[#F5F5F0]/20">
                           {String(index + 1).padStart(2, '0')} · {installment?.title ?? arc.installmentId}
                         </span>
-                        <span
-                          aria-hidden="true"
-                          className="font-display text-2xl font-bold px-2.5 py-0.5 border bg-[#0A0A0A]/90"
-                          style={{
-                            color: arc.themeColor,
-                            borderColor: `${arc.themeColor}55`,
-                          }}
-                        >
-                          {arc.kanjiMark}
-                        </span>
+                        <ArcLogoBadge arc={arc} size="sm" />
                       </div>
 
-                      <div className="absolute bottom-4 left-4 right-4">
-                        <div className="font-mono text-xs text-[#E0A800] mb-0.5">
-                          {arc.heroine} · {t.hero.narrator}: {arc.narrator}
+                      {/* Split Showcase: Portrait Light Novel Cover on Left + Arc Title on Right */}
+                      <div className="relative z-20 h-full px-4 sm:px-5 pt-12 pb-4 flex items-end gap-4 sm:gap-5">
+                        <div className="h-[180px] sm:h-[192px] aspect-[3/4.2] shrink-0 rounded-md overflow-hidden border border-[#F5F5F0]/30 shadow-[0_12px_28px_rgba(0,0,0,0.88)] bg-[#141414] transition-transform duration-500 group-hover:scale-[1.04]">
+                          <img
+                            src={arc.coverImage}
+                            alt={`${arc.title} — ${arc.heroine}`}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
                         </div>
-                        <h3 className="font-display text-2xl sm:text-3xl font-semibold text-[#F5F5F0] leading-tight">
-                          {arc.title}
-                        </h3>
+
+                        <div className="min-w-0 flex-1 pb-6 pr-2">
+                          <div className="font-mono text-xs text-[#E0A800] mb-1 truncate">
+                            {arc.heroine}
+                          </div>
+                          <div className="font-mono text-[11px] text-[#F5F5F0]/65 mb-2 truncate">
+                            {t.hero.narrator}: {arc.narrator}
+                          </div>
+                          <h3 className="font-display text-2xl sm:text-[1.65rem] font-semibold text-[#F5F5F0] leading-tight">
+                            {arc.title}
+                          </h3>
+                        </div>
                       </div>
                     </div>
 
@@ -452,35 +470,44 @@ export function CatalogHome({
                               key={ep.id}
                               type="button"
                               onClick={() => onPlayEpisode(ep, arc)}
-                              className="w-full py-3 flex items-center justify-between gap-4 text-left hover:bg-[#1A1A1A] px-2 -mx-2 transition-colors cursor-pointer group"
+                              className="w-full py-3 rounded-md flex items-center justify-between gap-4 text-left hover:bg-[#1B1B1B] px-2.5 -mx-2.5 transition-all duration-200 cursor-pointer group"
                             >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2 text-xs font-mono text-[#F5F5F0]/55">
-                                  <span className="text-[#E0A800]">{ep.code}</span>
-                                  <span aria-hidden="true">·</span>
-                                  <span>{formatDuration(ep.durationSec)}</span>
-                                  {pct > 0 && !isDone && (
-                                    <>
-                                      <span aria-hidden="true">·</span>
-                                      <span className="text-[#F5F5F0]/80">
-                                        {t.catalog.watchingLabel} {pct}%
-                                      </span>
-                                    </>
-                                  )}
-                                </div>
-                                <div className="text-sm font-medium text-[#F5F5F0] group-hover:text-[#E0A800] transition-colors truncate">
-                                  {epCopy.title}
+                              <div className="flex items-center gap-3 min-w-0">
+                                {ep.thumbnailUrl && (
+                                  <img
+                                    src={ep.thumbnailUrl}
+                                    alt={epCopy.title}
+                                    className="w-10 h-14 rounded object-cover shrink-0 border border-[#F5F5F0]/20"
+                                  />
+                                )}
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2 text-xs font-mono text-[#F5F5F0]/55">
+                                    <span className="text-[#E0A800]">{ep.code}</span>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{formatDuration(ep.durationSec)}</span>
+                                    {pct > 0 && !isDone && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="text-[#F5F5F0]/80">
+                                          {t.catalog.watchingLabel} {pct}%
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+                                  <div className="text-sm font-medium text-[#F5F5F0] group-hover:text-[#E0A800] transition-colors truncate">
+                                    {epCopy.title}
+                                  </div>
                                 </div>
                               </div>
 
                               <div className="flex items-center gap-2 shrink-0">
                                 {isDone ? (
-                                  <span className="inline-flex items-center gap-1 text-xs font-mono text-[#E0A800]">
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-[#E0A800]/10 border border-[#E0A800]/30 px-2.5 py-1 text-xs font-mono text-[#E0A800]">
                                     <Check className="w-3.5 h-3.5" />
                                     {t.catalog.watchedBadge}
                                   </span>
                                 ) : (
-                                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F5F5F0] bg-[#D90429] px-3 py-1.5">
+                                  <span className="inline-flex items-center gap-1.5 rounded-md text-xs font-semibold text-[#F5F5F0] bg-[#D90429] px-3 py-1.5 group-hover:bg-[#b50322] group-hover:shadow-[0_4px_14px_rgba(217,4,41,0.36)] transition-all duration-200">
                                     <Play className="w-3 h-3 fill-current" />
                                     {t.catalog.watchBtn}
                                   </span>
@@ -492,7 +519,7 @@ export function CatalogHome({
                       </div>
                     </div>
                   </div>
-                </article>
+                </motion.article>
               );
             })}
           </div>

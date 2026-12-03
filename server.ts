@@ -4,10 +4,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
-import { STORY_ARCS, SAGAS, INSTALLMENTS, WATCH_ORDERS, type WatchOrderId } from './src/data/monogatari-catalog';
+import {
+  HEROINES,
+  INSTALLMENTS,
+  SAGAS,
+  STORY_ARCS,
+  WATCH_ORDERS,
+  type HeroineName,
+  type WatchOrderId,
+} from './src/data/monogatari-catalog';
 import { findEpisodeById } from './src/lib/watch-order';
 import {
-  RECOMMENDED_R2_CORS_POLICY,
   abortMultipartUpload,
   completeMultipartUpload,
   createSignedPutUrl,
@@ -15,14 +22,38 @@ import {
   initMultipartUpload,
   isR2Configured,
   resolveEpisodeStream,
+  sanitizeMediaLocation,
   sanitizeR2Key,
   signMultipartPart,
 } from './src/lib/r2';
-import { loadStore, saveStore, upsertEpisodeOverride, upsertWatchProgress } from './src/lib/store';
+import {
+  loadStore,
+  saveStore,
+  upsertArcOverride,
+  upsertEpisodeOverride,
+  upsertWatchProgress,
+} from './src/lib/store';
 
 const PORT = Number(process.env.PORT) || 3000;
 const SESSION_SIGNING_KEY = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+// In-memory brute-force protection for admin login
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkLoginRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const rec = loginAttempts.get(ip);
+  if (!rec || rec.resetAt <= now) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + 5 * 60 * 1000 });
+    return true;
+  }
+  if (rec.count >= 12) {
+    return false;
+  }
+  rec.count += 1;
+  return true;
+}
 
 function hashPasscode(passcode: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -64,7 +95,10 @@ function verifyAdminToken(token: string): boolean {
     return false;
   }
   try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { role?: string; exp?: number };
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      role?: string;
+      exp?: number;
+    };
     return parsed.role === 'admin' && typeof parsed.exp === 'number' && parsed.exp > Date.now();
   } catch {
     return false;
@@ -81,27 +115,52 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction): void
   next();
 }
 
-function buildDemoSubtitleContent(episodeId: string, lang: 'vi' | 'en' | 'ja', title: string, flashNote: string): string {
+function listWorkspaceImageAssets(): string[] {
+  const results: string[] = [];
+  const allowedExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.avif']);
+
+  const scanDir = (dirPath: string, urlPrefix: string) => {
+    if (!fs.existsSync(dirPath)) return;
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (allowedExts.has(ext)) {
+        results.push(`${urlPrefix}/${entry.name}`);
+      }
+    }
+  };
+
+  scanDir(path.resolve(process.cwd(), 'src/assets/images'), '/src/assets/images');
+  scanDir(path.resolve(process.cwd(), 'public/uploads'), '/uploads');
+  return results;
+}
+
+function buildDemoSubtitleContent(
+  _episodeId: string,
+  lang: 'vi' | 'en' | 'ja',
+  title: string
+): string {
   if (lang === 'vi') {
     return `[Script Info]
-Title: ${title} - Koyomi Archive
+Title: ${title} - Something about Monogatari
 ScriptType: v4.00+
 PlayResX: 1280
 PlayResY: 720
+WrapStyle: 0
+ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Plus Jakarta Sans,40,&H00F5F5F0,&H000000FF,&H000A0A0A,&H800A0A0A,0,0,0,0,100,100,0,0,1,2,0,2,40,40,32,1
-Style: Akakoma,Cormorant Garamond,44,&H00F5F5F0,&H000000FF,&H002904D9,&H002904D9,1,0,0,0,100,100,2,0,1,3,0,5,40,40,32,1
+Style: Default,Liberation Sans,42,&H00F5F5F0,&H000000FF,&H000A0A0A,&H800A0A0A,-1,0,0,0,100,100,0,0,1,2.2,1,2,48,48,36,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 0,0:00:00.50,0:00:03.80,Default,Araragi,0,0,0,,Đó là khoảnh khắc tôi nhận ra — cô ấy hoàn toàn không có trọng lượng.
-Dialogue: 0,0:00:03.90,0:00:04.25,Akakoma,SHAFT,0,0,0,,赤駒 · AKAKOMA FLASH (${episodeId.toUpperCase()})\\N${flashNote}
-Dialogue: 0,0:00:04.50,0:00:08.50,Default,Senjougahara,0,0,0,,Đừng có nhìn chằm chằm như vậy, Araragi-kun. Cậu muốn tôi ghim miệng lại không?
-Dialogue: 0,0:00:09.00,0:00:13.20,Default,Oshino,0,0,0,,Con người chỉ có thể tự cứu lấy chính mình. Tôi chỉ giúp đỡ một phần thôi.
-Dialogue: 0,0:00:13.80,0:00:18.50,Default,Araragi,0,0,0,,Hãy dùng phím dấu chấm (.) hoặc dấu phẩy (,) để tua từng khung hình đọc chữ chớp 1-frame.
-Dialogue: 0,0:00:19.00,0:00:23.60,Default,System,0,0,0,,Luồng phát mẫu HLS/MP4 cục bộ đã sẵn sàng — hỗ trợ nâng cấp trực tiếp lên Cloudflare R2.`;
+Dialogue: 0,0:00:00.20,0:00:03.80,Default,Araragi,0,0,0,,{\\fad(150,150)}Đó là khoảnh khắc tôi nhận ra — cô ấy hoàn toàn không có trọng lượng.
+Dialogue: 0,0:00:04.20,0:00:08.50,Default,Senjougahara,0,0,0,,{\\fad(120,120)}Đừng có nhìn chằm chằm như vậy, Araragi-kun. Cậu muốn tôi ghim miệng lại không?
+Dialogue: 0,0:00:09.00,0:00:13.20,Default,Oshino,0,0,0,,{\\fad(120,120)}Con người chỉ có thể tự cứu lấy chính mình. Tôi chỉ giúp đỡ một phần thôi.
+Dialogue: 0,0:00:13.80,0:00:18.50,Default,Araragi,0,0,0,,{\\fad(120,120)}Phụ đề .ASS đang được giải mã phần cứng qua JASSUB (libass).
+Dialogue: 0,0:00:19.00,0:00:23.60,Default,System,0,0,0,,{\\fad(120,120)}Something about Monogatari — Luồng phát đã sẵn sàng.`;
   }
 
   if (lang === 'en') {
@@ -110,9 +169,6 @@ Dialogue: 0,0:00:19.00,0:00:23.60,Default,System,0,0,0,,Luồng phát mẫu HLS/
 00:00:00.500 --> 00:00:03.800
 That was the exact second I realized — she weighed nothing at all.
 
-00:00:03.900 --> 00:00:04.250
-[AKAKOMA FLASH] ${flashNote}
-
 00:00:04.500 --> 00:00:08.500
 Stop staring like that, Araragi-kun. Would you prefer a stapler in your mouth?
 
@@ -120,19 +176,16 @@ Stop staring like that, Araragi-kun. Would you prefer a stapler in your mouth?
 People can only save themselves. Nobody else can save anyone.
 
 00:00:13.800 --> 00:00:18.500
-Press comma (,) or period (.) to step frame-by-frame through Shaft flash cards.
+Press Left or Right arrow keys to seek 5 seconds backward or forward.
 
 00:00:19.000 --> 00:00:23.600
-Adaptive HLS & MP4 Range stream ready for Cloudflare R2 deployment.`;
+Adaptive HLS & MP4 Range stream ready.`;
   }
 
   return `WEBVTT
 
 00:00:00.500 --> 00:00:03.800
 その瞬間、俺は気づいてしまった——彼女には体重がなかったのだ。
-
-00:00:03.900 --> 00:00:04.250
-【赤駒】${episodeId.toUpperCase()} — フレーム確認用カット
 
 00:00:04.500 --> 00:00:08.500
 あんまりジロジロ見ないでくれるかしら、阿良々木くん。
@@ -141,37 +194,56 @@ Adaptive HLS & MP4 Range stream ready for Cloudflare R2 deployment.`;
 人は一人で勝手に助かるだけ。誰かが誰かを助けることなんてできない。
 
 00:00:13.800 --> 00:00:18.500
-「,」「.」キーで1フレームごとのコマ送り再生が可能です。
+矢印キーで5秒の早送り・巻き戻しが可能です。
 
 00:00:19.000 --> 00:00:23.600
-Cloudflare R2 署名付きストリーミング対応デモ。`;
+Something about Monogatari ストリーミングデモ。`;
 }
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '12mb' }));
+
+  const publicDir = path.resolve(process.cwd(), 'public');
+  const uploadsDir = path.resolve(publicDir, 'uploads');
 
   // Health endpoint
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, r2Configured: isR2Configured() });
   });
 
-  // Catalog endpoint with persisted R2 key overrides
+  // Catalog endpoint with persisted R2 key, image, and episode info overrides
   app.get('/api/catalog', (_req, res) => {
     const store = loadStore();
-    const arcsWithOverrides = STORY_ARCS.map((arc) => ({
-      ...arc,
-      episodes: arc.episodes.map((ep) => {
-        const ov = store.episodeOverrides[ep.id];
-        if (!ov) return ep;
-        return {
-          ...ep,
-          r2VideoKey: ov.r2VideoKey || ep.r2VideoKey,
-          r2HlsKey: ov.r2HlsKey || ep.r2HlsKey,
-          r2Subtitles: ov.r2Subtitles?.length ? ov.r2Subtitles : ep.r2Subtitles,
-        };
-      }),
-    }));
+    const arcsWithOverrides = STORY_ARCS.map((arc) => {
+      const arcOv = store.arcOverrides?.[arc.id];
+      return {
+        ...arc,
+        coverImage: arcOv?.coverImage || arc.coverImage,
+        episodes: arc.episodes.map((ep) => {
+          const ov = store.episodeOverrides[ep.id];
+          if (!ov) return ep;
+          return {
+            ...ep,
+            code: ov.code ?? ep.code,
+            title: ov.title ?? ep.title,
+            japaneseTitle: ov.japaneseTitle ?? ep.japaneseTitle,
+            heroine: ov.heroine ?? ep.heroine,
+            narrator: ov.narrator ?? ep.narrator,
+            synopsis: ov.synopsis ?? ep.synopsis,
+            durationSec: typeof ov.durationSec === 'number' ? ov.durationSec : ep.durationSec,
+            opStartSec: typeof ov.opStartSec === 'number' ? ov.opStartSec : ep.opStartSec,
+            opEndSec: typeof ov.opEndSec === 'number' ? ov.opEndSec : ep.opEndSec,
+            edStartSec: typeof ov.edStartSec === 'number' ? ov.edStartSec : ep.edStartSec,
+            edEndSec: typeof ov.edEndSec === 'number' ? ov.edEndSec : ep.edEndSec,
+            thumbnailUrl: ov.thumbnailUrl !== undefined ? ov.thumbnailUrl : ep.thumbnailUrl,
+            r2VideoKey: ov.r2VideoKey !== undefined ? ov.r2VideoKey : ep.r2VideoKey,
+            r2HlsKey: ov.r2HlsKey !== undefined ? ov.r2HlsKey : ep.r2HlsKey,
+            r2Subtitles: ov.r2Subtitles?.length ? ov.r2Subtitles : ep.r2Subtitles,
+          };
+        }),
+      };
+    });
 
     res.json({
       sagas: SAGAS,
@@ -182,7 +254,7 @@ async function startServer() {
     });
   });
 
-  // Stream resolution endpoint (Cloudflare R2 Signed/Public or Local Demo Stream)
+  // Stream resolution endpoint (Cloudflare R2 Signed/Public/Direct URL or Local Demo Stream)
   app.get('/api/stream/:episodeId', async (req, res) => {
     const { episodeId } = req.params;
     const match = findEpisodeById(episodeId);
@@ -197,7 +269,8 @@ async function startServer() {
       const payload = await resolveEpisodeStream(match.episode, override);
       res.json(payload);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Không thể khởi tạo luồng phát từ Cloudflare R2.';
+      const message =
+        err instanceof Error ? err.message : 'Không thể khởi tạo luồng phát từ Cloudflare R2.';
       res.status(500).json({ error: message });
     }
   });
@@ -215,11 +288,12 @@ async function startServer() {
       return;
     }
 
+    const store = loadStore();
+    const ov = store.episodeOverrides[episodeId];
     const content = buildDemoSubtitleContent(
       episodeId,
       lang,
-      match.episode.title,
-      match.episode.flashFrameNote
+      ov?.title || match.episode.title
     );
     res.setHeader('Content-Type', lang === 'vi' ? 'text/plain; charset=utf-8' : 'text/vtt; charset=utf-8');
     res.send(content);
@@ -260,7 +334,7 @@ async function startServer() {
     res.json({ ok: true, progress: progressMap });
   });
 
-  // Admin status & auth endpoints
+  // Admin auth endpoints (Protected; not linked from public UI)
   app.get('/api/admin/status', (_req, res) => {
     const store = loadStore();
     const envSecretSet = Boolean(process.env.ADMIN_SECRET?.trim());
@@ -293,11 +367,16 @@ async function startServer() {
     store.adminCredentialHash = hashPasscode(passcode.trim());
     saveStore(store);
 
-    const token = issueAdminToken();
-    res.json({ ok: true, token });
+    res.json({ ok: true, token: issueAdminToken() });
   });
 
   app.post('/api/admin/login', (req, res) => {
+    const clientIp = req.ip || 'local';
+    if (!checkLoginRateLimit(clientIp)) {
+      res.status(429).json({ error: 'Thử quá nhiều lần. Vui lòng đợi vài phút.' });
+      return;
+    }
+
     const { passcode } = req.body as { passcode?: string };
     if (!passcode || typeof passcode !== 'string') {
       res.status(400).json({ error: 'Vui lòng nhập mật khẩu quản trị.' });
@@ -325,11 +404,59 @@ async function startServer() {
     res.json({ ok: true, token: issueAdminToken() });
   });
 
-  // Protected Admin R2 Upload & Episode Mapping routes
-  app.get('/api/admin/r2/cors-policy', (_req, res) => {
-    res.json({ policy: RECOMMENDED_R2_CORS_POLICY });
+  // Protected Admin Workspace Image Scanner & Safe Image Uploader
+  app.get('/api/admin/workspace-images', requireAdminAuth, (_req, res) => {
+    res.json({ images: listWorkspaceImageAssets() });
   });
 
+  app.post('/api/admin/upload-image', requireAdminAuth, (req, res) => {
+    const { filename, mimeType, dataBase64 } = req.body as {
+      filename?: string;
+      mimeType?: string;
+      dataBase64?: string;
+    };
+
+    const mimeExtMap: Record<string, string> = {
+      'image/png': '.png',
+      'image/jpeg': '.jpg',
+      'image/jpg': '.jpg',
+      'image/webp': '.webp',
+      'image/avif': '.avif',
+    };
+
+    const safeExt = mimeType ? mimeExtMap[mimeType.toLowerCase()] : undefined;
+    if (!safeExt || !dataBase64 || typeof dataBase64 !== 'string') {
+      res.status(400).json({ error: 'Chỉ hỗ trợ tệp ảnh PNG, JPG, WEBP hoặc AVIF.' });
+      return;
+    }
+
+    try {
+      const cleanedBase64 = dataBase64.replace(/^data:[^;]+;base64,/, '');
+      const buffer = Buffer.from(cleanedBase64, 'base64');
+      if (buffer.length === 0 || buffer.length > 8 * 1024 * 1024) {
+        res.status(400).json({ error: 'Dung lượng ảnh không hợp lệ (tối đa 8MB).' });
+        return;
+      }
+
+      const rawBase = path.basename(filename || 'cover', path.extname(filename || '')).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const safeFilename = `${rawBase.slice(0, 40) || 'image'}_${Date.now()}${safeExt}`;
+      if (!fs.existsSync(uploadsDir)) {
+        fs.mkdirSync(uploadsDir, { recursive: true });
+      }
+      const targetPath = path.resolve(uploadsDir, safeFilename);
+      if (!targetPath.startsWith(uploadsDir + path.sep)) {
+        res.status(400).json({ error: 'Đường dẫn tệp không hợp lệ.' });
+        return;
+      }
+
+      fs.writeFileSync(targetPath, buffer);
+      res.json({ ok: true, src: `/uploads/${safeFilename}`, images: listWorkspaceImageAssets() });
+    } catch {
+      res.status(500).json({ error: 'Không thể lưu tệp ảnh lên máy chủ.' });
+    }
+  });
+
+  // Protected Admin R2 Upload & Episode Mapping routes
   app.post('/api/admin/r2/presign-put', requireAdminAuth, async (req, res) => {
     const { key, contentType } = req.body as { key?: string; contentType?: string };
     if (!key) {
@@ -421,6 +548,7 @@ async function startServer() {
     }
   });
 
+  // Update R2 links, images, and episode metadata
   app.post('/api/admin/episodes/:episodeId/mapping', requireAdminAuth, (req, res) => {
     const { episodeId } = req.params;
     const match = findEpisodeById(episodeId);
@@ -429,12 +557,44 @@ async function startServer() {
       return;
     }
 
-    const { r2VideoKey, r2HlsKey, subtitleLang, subtitleKey, subtitleFormat } = req.body as {
+    const {
+      r2VideoKey,
+      r2HlsKey,
+      subtitleLang,
+      subtitleKey,
+      subtitleFormat,
+      thumbnailUrl,
+      arcCoverImage,
+      code,
+      title,
+      japaneseTitle,
+      heroine,
+      narrator,
+      synopsis,
+      durationSec,
+      opStartSec,
+      opEndSec,
+      edStartSec,
+      edEndSec,
+    } = req.body as {
       r2VideoKey?: string;
       r2HlsKey?: string;
       subtitleLang?: 'vi' | 'en' | 'ja';
       subtitleKey?: string;
       subtitleFormat?: 'ass' | 'vtt';
+      thumbnailUrl?: string;
+      arcCoverImage?: string;
+      code?: string;
+      title?: string;
+      japaneseTitle?: string;
+      heroine?: HeroineName;
+      narrator?: string;
+      synopsis?: string;
+      durationSec?: number;
+      opStartSec?: number;
+      opEndSec?: number;
+      edStartSec?: number;
+      edEndSec?: number;
     };
 
     try {
@@ -442,7 +602,7 @@ async function startServer() {
       const currentSubs = store.episodeOverrides[episodeId]?.r2Subtitles || match.episode.r2Subtitles;
       let nextSubs = [...currentSubs];
 
-      if (subtitleLang && subtitleKey) {
+      if (subtitleLang && subtitleKey !== undefined && subtitleKey.trim()) {
         const cleanSubKey = sanitizeR2Key(subtitleKey);
         const labelMap = {
           vi: 'Tiếng Việt (ASS/VTT)',
@@ -459,20 +619,58 @@ async function startServer() {
         });
       }
 
+      const validHeroine =
+        heroine && HEROINES.includes(heroine) ? heroine : undefined;
+
       const overrides = upsertEpisodeOverride(episodeId, {
-        r2VideoKey: r2VideoKey ? sanitizeR2Key(r2VideoKey) : undefined,
-        r2HlsKey: r2HlsKey ? sanitizeR2Key(r2HlsKey) : undefined,
+        r2VideoKey: r2VideoKey !== undefined ? (r2VideoKey.trim() ? sanitizeR2Key(r2VideoKey) : '') : undefined,
+        r2HlsKey: r2HlsKey !== undefined ? (r2HlsKey.trim() ? sanitizeR2Key(r2HlsKey) : '') : undefined,
         r2Subtitles: nextSubs,
+        thumbnailUrl: thumbnailUrl !== undefined ? sanitizeMediaLocation(thumbnailUrl) : undefined,
+        code: typeof code === 'string' && code.trim() ? code.trim().slice(0, 24) : undefined,
+        title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 140) : undefined,
+        japaneseTitle:
+          typeof japaneseTitle === 'string' && japaneseTitle.trim()
+            ? japaneseTitle.trim().slice(0, 140)
+            : undefined,
+        heroine: validHeroine,
+        narrator: typeof narrator === 'string' && narrator.trim() ? narrator.trim().slice(0, 80) : undefined,
+        synopsis: typeof synopsis === 'string' && synopsis.trim() ? synopsis.trim().slice(0, 1000) : undefined,
+        durationSec:
+          typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec >= 0
+            ? Math.round(durationSec)
+            : undefined,
+        opStartSec:
+          typeof opStartSec === 'number' && Number.isFinite(opStartSec) && opStartSec >= 0
+            ? Math.round(opStartSec)
+            : undefined,
+        opEndSec:
+          typeof opEndSec === 'number' && Number.isFinite(opEndSec) && opEndSec >= 0
+            ? Math.round(opEndSec)
+            : undefined,
+        edStartSec:
+          typeof edStartSec === 'number' && Number.isFinite(edStartSec) && edStartSec >= 0
+            ? Math.round(edStartSec)
+            : undefined,
+        edEndSec:
+          typeof edEndSec === 'number' && Number.isFinite(edEndSec) && edEndSec >= 0
+            ? Math.round(edEndSec)
+            : undefined,
       });
+
+      if (arcCoverImage !== undefined && arcCoverImage.trim()) {
+        const cleanCover = sanitizeMediaLocation(arcCoverImage);
+        upsertArcOverride(match.arc.id, { coverImage: cleanCover });
+      }
 
       res.json({ ok: true, override: overrides[episodeId] });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Cập nhật mapping tập phim thất bại.' });
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Cập nhật tập phim thất bại.' });
     }
   });
 
-  // Serve public/demo assets cleanly with proper MIME types and Range requests
-  const publicDir = path.resolve(process.cwd(), 'public');
+  // Serve public/demo and public/uploads assets cleanly
+  app.use('/uploads', express.static(uploadsDir));
   app.use(
     '/demo',
     express.static(path.resolve(publicDir, 'demo'), {
@@ -505,7 +703,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Koyomi Archive server running on http://0.0.0.0:${PORT}`);
+    console.log(`Something about Monogatari server running on http://0.0.0.0:${PORT}`);
   });
 }
 

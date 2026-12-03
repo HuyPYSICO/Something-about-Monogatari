@@ -20,10 +20,11 @@ test('Watch Order Switcher orders opening arcs differently across all 3 canonica
   assert.equal(lnArcs[0].id, 'hitagi-crab');
   assert.equal(bcArcs[0].id, 'hitagi-crab');
 
-  // Chronological starts with Koyomi Vamp (Kizumonogatari) then Tsubasa Family (Nekomonogatari Black)
-  assert.equal(chArcs[0].id, 'koyomi-vamp');
-  assert.equal(chArcs[1].id, 'tsubasa-family');
-  assert.equal(chArcs[2].id, 'hitagi-crab');
+  // Chronological starts 600 years ago with Acerola Bon Appétit, then Koyomi Vamp (Kizumonogatari), then Tsubasa Family
+  assert.equal(chArcs[0].id, 'acerola-bon-appetit');
+  assert.equal(chArcs[1].id, 'koyomi-vamp');
+  assert.equal(chArcs[2].id, 'tsubasa-family');
+  assert.equal(chArcs[3].id, 'hitagi-crab');
 
   // Hanamonogatari (suruga-devil) is in Second Season for Light Novel, after Second Season in Broadcast, and very late in Chronological
   const lnHanaIdx = lnArcs.findIndex((a) => a.id === 'suruga-devil');
@@ -31,6 +32,17 @@ test('Watch Order Switcher orders opening arcs differently across all 3 canonica
   const chHanaIdx = chArcs.findIndex((a) => a.id === 'suruga-devil');
   assert.ok(lnHanaIdx < bcHanaIdx);
   assert.ok(bcHanaIdx < chHanaIdx);
+
+  // Off & Monster Season contains all 14 aired episodes across 4 arcs
+  const offMonsterEps = lnArcs
+    .filter((a) => a.sagaId === 'off-monster-season')
+    .flatMap((a) => a.episodes);
+  assert.equal(offMonsterEps.length, 14);
+
+  // Every StoryArc cover points to local Light Novel covers
+  for (const arc of lnArcs) {
+    assert.ok(arc.coverImage.startsWith('/assets/ln-covers/'), `Expected LN cover for ${arc.id}`);
+  }
 });
 
 test('Auto-Next episode queue dynamically updates according to selected Watch Order', () => {
@@ -47,9 +59,10 @@ test('Auto-Next episode queue dynamically updates according to selected Watch Or
   const afterKizuCh = getNextEpisode('kizu-03', 'chronological');
   assert.equal(afterKizuCh?.id, 'nekob-01');
 
-  // Previous episode check at start of chronological queue returns null
-  assert.equal(getPreviousEpisode('kizu-01', 'chronological'), null);
-  assert.ok(getOrderedEpisodes('light-novel').length > 15);
+  // Previous episode check at start of chronological & light-novel queues returns null
+  assert.equal(getPreviousEpisode('om-07', 'chronological'), null);
+  assert.equal(getPreviousEpisode('bake-01', 'light-novel'), null);
+  assert.ok(getOrderedEpisodes('light-novel').length >= 38);
 });
 
 test('Frame-by-frame stepping advances and rewinds exact 23.976fps frames within bounds', () => {
@@ -66,17 +79,17 @@ test('Frame-by-frame stepping advances and rewinds exact 23.976fps frames within
   assert.equal(formatTimecode(65.5, 24), '01:05.12');
 });
 
-test('VTT and ASS subtitle parsers extract cues, speakers, flash notes, and respect sync offset', () => {
+test('VTT and ASS subtitle parsers extract cues, speakers, and respect sync offset', () => {
   const sampleAss = `[Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:01.00,0:00:03.50,Default,Araragi,0,0,0,,{\\i1}Cơ thể cậu ấy nhẹ bẫng.{\\i0}\\NCô ấy không có trọng lượng.
-Dialogue: 0,0:00:04.00,0:00:04.12,Akakoma,Flash,0,0,0,,ĐỎ THẪM (AKAKOMA)`;
+Dialogue: 0,0:00:04.00,0:00:05.20,Default,Senjougahara,0,0,0,,Đừng nhìn chằm chằm vào trọng lượng của tôi nữa.`;
 
   const assCues = parseVttOrAss(sampleAss, 'ass');
   assert.equal(assCues.length, 2);
   assert.equal(assCues[0].speaker, 'Araragi');
   assert.equal(assCues[0].text, 'Cơ thể cậu ấy nhẹ bẫng.\nCô ấy không có trọng lượng.');
-  assert.equal(assCues[1].isFlashNote, true);
+  assert.equal(assCues[1].speaker, 'Senjougahara');
 
   const activeAt2s = getActiveSubtitleCues(assCues, 2.0, 0);
   assert.equal(activeAt2s.length, 1);

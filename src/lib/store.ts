@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { SubtitleTrack, WatchOrderId } from '../data/monogatari-catalog';
+import type { HeroineName, SubtitleTrack, WatchOrderId } from '../data/monogatari-catalog';
 
 export interface WatchProgressRecord {
   episodeId: string;
@@ -11,17 +11,35 @@ export interface WatchProgressRecord {
   updatedAt: string;
 }
 
-export interface EpisodeR2Override {
+export interface EpisodeOverride {
   r2VideoKey?: string;
   r2HlsKey?: string;
   r2Subtitles?: SubtitleTrack[];
+  thumbnailUrl?: string;
+  code?: string;
+  title?: string;
+  japaneseTitle?: string;
+  heroine?: HeroineName;
+  narrator?: string;
+  synopsis?: string;
+  durationSec?: number;
+  opStartSec?: number;
+  opEndSec?: number;
+  edStartSec?: number;
+  edEndSec?: number;
+  updatedAt: string;
+}
+
+export interface ArcOverride {
+  coverImage?: string;
   updatedAt: string;
 }
 
 export interface PersistedAppState {
   adminCredentialHash?: string;
   progress: Record<string, WatchProgressRecord>;
-  episodeOverrides: Record<string, EpisodeR2Override>;
+  episodeOverrides: Record<string, EpisodeOverride>;
+  arcOverrides: Record<string, ArcOverride>;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -33,6 +51,7 @@ function defaultState(): PersistedAppState {
   return {
     progress: {},
     episodeOverrides: {},
+    arcOverrides: {},
   };
 }
 
@@ -43,10 +62,15 @@ export function loadStore(): PersistedAppState {
       const raw = fs.readFileSync(STATE_FILE, 'utf8');
       const parsed = JSON.parse(raw) as Partial<PersistedAppState>;
       memoryState = {
-        adminCredentialHash: typeof parsed.adminCredentialHash === 'string' ? parsed.adminCredentialHash : undefined,
+        adminCredentialHash:
+          typeof parsed.adminCredentialHash === 'string' ? parsed.adminCredentialHash : undefined,
         progress: parsed.progress && typeof parsed.progress === 'object' ? parsed.progress : {},
         episodeOverrides:
-          parsed.episodeOverrides && typeof parsed.episodeOverrides === 'object' ? parsed.episodeOverrides : {},
+          parsed.episodeOverrides && typeof parsed.episodeOverrides === 'object'
+            ? parsed.episodeOverrides
+            : {},
+        arcOverrides:
+          parsed.arcOverrides && typeof parsed.arcOverrides === 'object' ? parsed.arcOverrides : {},
       };
       return memoryState;
     }
@@ -78,16 +102,36 @@ export function upsertWatchProgress(record: WatchProgressRecord): Record<string,
 
 export function upsertEpisodeOverride(
   episodeId: string,
-  override: Omit<EpisodeR2Override, 'updatedAt'>
-): Record<string, EpisodeR2Override> {
+  override: Partial<Omit<EpisodeOverride, 'updatedAt'>>
+): Record<string, EpisodeOverride> {
   const state = loadStore();
-  const existing = state.episodeOverrides[episodeId];
+  const existing = state.episodeOverrides[episodeId] ?? {};
   state.episodeOverrides[episodeId] = {
-    r2VideoKey: override.r2VideoKey || existing?.r2VideoKey,
-    r2HlsKey: override.r2HlsKey || existing?.r2HlsKey,
-    r2Subtitles: override.r2Subtitles?.length ? override.r2Subtitles : existing?.r2Subtitles,
+    ...existing,
+    ...override,
+    r2VideoKey: override.r2VideoKey !== undefined ? override.r2VideoKey : existing.r2VideoKey,
+    r2HlsKey: override.r2HlsKey !== undefined ? override.r2HlsKey : existing.r2HlsKey,
+    r2Subtitles:
+      override.r2Subtitles && override.r2Subtitles.length > 0
+        ? override.r2Subtitles
+        : existing.r2Subtitles,
     updatedAt: new Date().toISOString(),
   };
   saveStore(state);
   return state.episodeOverrides;
+}
+
+export function upsertArcOverride(
+  arcId: string,
+  override: Partial<Omit<ArcOverride, 'updatedAt'>>
+): Record<string, ArcOverride> {
+  const state = loadStore();
+  const existing = state.arcOverrides[arcId] ?? {};
+  state.arcOverrides[arcId] = {
+    ...existing,
+    ...override,
+    updatedAt: new Date().toISOString(),
+  };
+  saveStore(state);
+  return state.arcOverrides;
 }

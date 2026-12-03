@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   STORY_ARCS,
   WATCH_ORDERS,
@@ -12,13 +13,11 @@ import {
   WATCH_ORDER_TRANSLATIONS_EN,
   type UiLanguage,
 } from './lib/i18n';
-import type { R2ConfigStatus } from './lib/r2';
 import type { WatchProgressRecord } from './lib/store';
 import { TopNav, type AppRoute } from './components/TopNav';
 import { CatalogHome } from './components/CatalogHome';
 import { MonogatariPlayer } from './components/MonogatariPlayer';
 import { AdminStudio } from './components/AdminStudio';
-import { R2GuideView } from './components/R2GuideView';
 import { ShaftCutOverlay, type ShaftCutState } from './components/ShaftCutOverlay';
 
 const WATCH_ORDER_STORAGE_KEY = 'koyomi_watch_order';
@@ -31,7 +30,6 @@ function parseInitialRoute(): { route: AppRoute; episodeId: string } {
     return { route: 'watch', episodeId: epId || 'bake-01' };
   }
   if (path === '/admin') return { route: 'admin', episodeId: 'bake-01' };
-  if (path === '/guide/r2-cors') return { route: 'guide', episodeId: 'bake-01' };
   return { route: 'home', episodeId: 'bake-01' };
 }
 
@@ -39,6 +37,8 @@ export default function App() {
   const initial = parseInitialRoute();
   const [route, setRoute] = useState<AppRoute>(initial.route);
   const [activeEpisodeId, setActiveEpisodeId] = useState<string>(initial.episodeId);
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+
   const [lang, setLang] = useState<UiLanguage>(() => {
     try {
       const saved = window.localStorage.getItem(UI_LANG_STORAGE_KEY);
@@ -62,14 +62,16 @@ export default function App() {
   });
 
   const [arcs, setArcs] = useState<StoryArc[]>(STORY_ARCS);
-  const [r2Status, setR2Status] = useState<R2ConfigStatus | null>(null);
   const [progress, setProgress] = useState<Record<string, WatchProgressRecord>>({});
   const [shaftCut, setShaftCut] = useState<ShaftCutState>({
     active: false,
     variant: 'kurokoma',
     kanji: '物',
     caption: '',
+    sceneCode: 'SCENE // 01',
   });
+  const cutTimerRef = useRef<number | null>(null);
+  const sceneCounterRef = useRef<number>(1);
 
   const t = getUiText(lang);
 
@@ -86,22 +88,38 @@ export default function App() {
     setLang(nextLang);
   }, []);
 
+  // Longer solid single-color hold (~1100ms) with 350ms smooth fade-in & fade-out in ShaftCutOverlay
   const triggerShaftCut = useCallback(
-    (variant: 'kurokoma' | 'akakoma', kanji: string, caption: string) => {
-      setShaftCut({ active: true, variant, kanji, caption });
-      setTimeout(() => {
+    (variant: 'kurokoma' | 'akakoma' | 'shirokoma', kanji: string, caption: string) => {
+      if (cutTimerRef.current) {
+        window.clearTimeout(cutTimerRef.current);
+      }
+      const nextScene = String(sceneCounterRef.current++).padStart(3, '0');
+      setShaftCut({
+        active: true,
+        variant,
+        kanji,
+        caption,
+        sceneCode: `SCENE // ${nextScene}`,
+      });
+      cutTimerRef.current = window.setTimeout(() => {
         setShaftCut((prev) => ({ ...prev, active: false }));
-      }, 260);
+      }, 1100);
     },
     []
   );
 
+  useEffect(() => {
+    return () => {
+      if (cutTimerRef.current) window.clearTimeout(cutTimerRef.current);
+    };
+  }, []);
+
   const loadCatalogAndProgress = useCallback(() => {
     fetch('/api/catalog')
       .then((res) => res.json())
-      .then((data: { arcs?: StoryArc[]; r2Status?: R2ConfigStatus }) => {
+      .then((data: { arcs?: StoryArc[] }) => {
         if (Array.isArray(data.arcs) && data.arcs.length > 0) setArcs(data.arcs);
-        if (data.r2Status) setR2Status(data.r2Status);
       })
       .catch(() => undefined);
 
@@ -117,23 +135,12 @@ export default function App() {
     loadCatalogAndProgress();
   }, [loadCatalogAndProgress]);
 
-  useEffect(() => {
-    const onPopState = () => {
-      const next = parseInitialRoute();
-      setRoute(next.route);
-      if (next.episodeId) setActiveEpisodeId(next.episodeId);
-    };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
-
   const navigateTo = useCallback(
     (nextRoute: AppRoute, episodeId?: string) => {
       const targetEp = episodeId || activeEpisodeId;
       let targetUrl = '/';
       if (nextRoute === 'watch') targetUrl = `/watch/${encodeURIComponent(targetEp)}`;
       if (nextRoute === 'admin') targetUrl = '/admin';
-      if (nextRoute === 'guide') targetUrl = '/guide/r2-cors';
 
       if (window.location.pathname !== targetUrl) {
         window.history.pushState({}, '', targetUrl);
@@ -143,19 +150,49 @@ export default function App() {
         const match = findEpisodeById(episodeId, arcs);
         if (match) {
           triggerShaftCut(
-            match.arc.themeColor === '#D90429' ? 'akakoma' : 'kurokoma',
+            match.arc.themeColor === '#D90429'
+              ? 'akakoma'
+              : match.arc.themeColor === '#F5F5F0'
+                ? 'shirokoma'
+                : 'kurokoma',
             match.arc.kanjiMark,
             `${match.arc.title} · ${match.episode.title}`
           );
         }
         setActiveEpisodeId(episodeId);
+      } else if (nextRoute === 'home' && route === 'watch') {
+        triggerShaftCut('kurokoma', '書', t.brand);
+      } else if (nextRoute === 'admin' && route !== 'admin') {
+        triggerShaftCut('kurokoma', '秘', 'ADMINISTRATOR CONSOLE');
       }
 
       setRoute(nextRoute);
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     },
-    [activeEpisodeId, arcs, triggerShaftCut]
+    [activeEpisodeId, arcs, route, t.brand, triggerShaftCut]
   );
+
+  // Keyboard shortcut Ctrl+Shift+A (or Cmd+Shift+A) also opens Admin Console
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        navigateTo('admin');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [navigateTo]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = parseInitialRoute();
+      setRoute(next.route);
+      if (next.episodeId) setActiveEpisodeId(next.episodeId);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const handleWatchOrderChange = useCallback(
     (order: WatchOrderId) => {
@@ -172,7 +209,7 @@ export default function App() {
           : (orderMeta?.name ?? 'Thứ tự xem');
 
       triggerShaftCut(
-        order === 'chronological' ? 'akakoma' : 'kurokoma',
+        order === 'chronological' ? 'akakoma' : order === 'broadcast' ? 'shirokoma' : 'kurokoma',
         order === 'light-novel' ? '書' : order === 'broadcast' ? '映' : '時',
         caption
       );
@@ -205,7 +242,6 @@ export default function App() {
     [watchOrder]
   );
 
-  // Determine resume target for TopNav CTA
   const latestWatched = Object.values(progress).sort((a, b) =>
     b.updatedAt.localeCompare(a.updatedAt)
   )[0];
@@ -220,76 +256,98 @@ export default function App() {
         activeRoute={route}
         lang={lang}
         onNavigate={navigateTo}
-        resumeEpisodeId={resumeEpisodeId}
-        hasResumeProgress={Boolean(latestWatched)}
+        playerEpisodeId={resumeEpisodeId}
       />
 
       <div className="flex-1">
-        {route === 'home' && (
-          <CatalogHome
-            arcs={arcs}
-            watchOrder={watchOrder}
-            lang={lang}
-            onLangChange={handleLangChange}
-            onWatchOrderChange={handleWatchOrderChange}
-            progress={progress}
-            r2Status={r2Status}
-            onPlayEpisode={handlePlayEpisode}
-            onOpenGuide={() => navigateTo('guide')}
-          />
-        )}
+        <AnimatePresence mode="wait">
+          {route === 'home' && (
+            <motion.div
+              key="view-home"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.28 }}
+            >
+              <CatalogHome
+                arcs={arcs}
+                watchOrder={watchOrder}
+                lang={lang}
+                onLangChange={handleLangChange}
+                onWatchOrderChange={handleWatchOrderChange}
+                progress={progress}
+                onPlayEpisode={handlePlayEpisode}
+              />
+            </motion.div>
+          )}
 
-        {route === 'watch' && (
-          <MonogatariPlayer
-            arcs={arcs}
-            episodeId={activeEpisodeId}
-            watchOrder={watchOrder}
-            lang={lang}
-            onLangChange={handleLangChange}
-            onWatchOrderChange={handleWatchOrderChange}
-            progress={progress}
-            onSaveProgress={handleSaveProgress}
-            onSelectEpisode={(epId) => navigateTo('watch', epId)}
-            onBackToCatalog={() => navigateTo('home')}
-          />
-        )}
+          {route === 'watch' && (
+            <motion.div
+              key={`view-watch-${activeEpisodeId}`}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.28 }}
+            >
+              <MonogatariPlayer
+                arcs={arcs}
+                episodeId={activeEpisodeId}
+                watchOrder={watchOrder}
+                lang={lang}
+                onLangChange={handleLangChange}
+                onWatchOrderChange={handleWatchOrderChange}
+                progress={progress}
+                onSaveProgress={handleSaveProgress}
+                onSelectEpisode={(epId) => navigateTo('watch', epId)}
+                onBackToCatalog={() => navigateTo('home')}
+              />
+            </motion.div>
+          )}
 
-        {route === 'admin' && (
-          <AdminStudio
-            arcs={arcs}
-            lang={lang}
-            onLangChange={handleLangChange}
-            onRefreshCatalog={loadCatalogAndProgress}
-            onOpenGuide={() => navigateTo('guide')}
-          />
-        )}
-
-        {route === 'guide' && (
-          <R2GuideView
-            r2Status={r2Status}
-            lang={lang}
-            onLangChange={handleLangChange}
-            onBackHome={() => navigateTo('home')}
-          />
-        )}
+          {route === 'admin' && (
+            <motion.div
+              key="view-admin"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.28 }}
+            >
+              <AdminStudio
+                arcs={arcs}
+                lang={lang}
+                token={adminToken}
+                onTokenChange={setAdminToken}
+                onLangChange={handleLangChange}
+                onRefreshCatalog={loadCatalogAndProgress}
+                onOpenEpisode={(epId) => navigateTo('watch', epId)}
+                onExitAdmin={() => {
+                  window.history.pushState({}, '', '/');
+                  setRoute('home');
+                }}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
+      {/* Clean Footer — no R2 Setup or Admin links exposed */}
       <footer className="border-t border-[#F5F5F0]/12 bg-[#0A0A0A] py-8 mt-16">
         <div className="mx-auto max-w-[1400px] px-4 sm:px-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-[#F5F5F0]/55">
-          <div>
-            <span className="font-display text-base text-[#F5F5F0] mr-3">{t.brand}</span>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-display text-base text-[#F5F5F0]">{t.brand}</span>
+            <span aria-hidden="true">·</span>
             <span>{t.footer.tagline}</span>
           </div>
-          <div className="flex flex-wrap items-center gap-6">
+          <div className="flex items-center gap-4">
             <div
               role="group"
               aria-label={t.langSwitch.label}
-              className="inline-flex border border-[#F5F5F0]/20 bg-[#121212]"
+              className="inline-flex rounded-md overflow-hidden border border-[#F5F5F0]/20 bg-[#121212]"
             >
               <button
                 type="button"
                 onClick={() => handleLangChange('vi')}
-                className={`px-2 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                className={`px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-all duration-200 ${
                   lang === 'vi' ? 'bg-[#F5F5F0] text-[#0A0A0A]' : 'text-[#F5F5F0]/65 hover:text-[#F5F5F0]'
                 }`}
               >
@@ -298,27 +356,13 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleLangChange('en')}
-                className={`px-2 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                className={`px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-all duration-200 ${
                   lang === 'en' ? 'bg-[#F5F5F0] text-[#0A0A0A]' : 'text-[#F5F5F0]/65 hover:text-[#F5F5F0]'
                 }`}
               >
                 EN
               </button>
             </div>
-            <button
-              type="button"
-              onClick={() => navigateTo('guide')}
-              className="hover:text-[#F5F5F0] cursor-pointer"
-            >
-              {t.footer.r2Link}
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateTo('admin')}
-              className="hover:text-[#F5F5F0] cursor-pointer"
-            >
-              {t.footer.adminLink}
-            </button>
           </div>
         </div>
       </footer>

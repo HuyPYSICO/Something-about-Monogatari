@@ -21,7 +21,6 @@ export interface SubtitleCue {
   endSec: number;
   text: string;
   speaker?: string;
-  isFlashNote?: boolean;
 }
 
 export function getOrderedArcs(
@@ -167,7 +166,6 @@ export function parseVttOrAss(rawText: string, format: 'vtt' | 'ass'): SubtitleC
       if (fields.length < 10) continue;
       const startSec = parseTimestampToSec(fields[1]);
       const endSec = parseTimestampToSec(fields[2]);
-      const style = fields[3]?.trim() ?? '';
       const speaker = fields[4]?.trim() ?? '';
       const rawContent = fields.slice(9).join(',');
       const cleanedText = rawContent
@@ -182,7 +180,6 @@ export function parseVttOrAss(rawText: string, format: 'vtt' | 'ass'): SubtitleC
         endSec,
         text: cleanedText,
         speaker: speaker || undefined,
-        isFlashNote: style.toLowerCase().includes('koma') || style.toLowerCase().includes('flash'),
       });
     }
     return cues;

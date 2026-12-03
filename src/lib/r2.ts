@@ -28,7 +28,8 @@ export interface SignedSubtitleUrl {
 
 export interface EpisodeStreamPayload {
   episodeId: string;
-  deliveryMode: 'r2-signed' | 'r2-public' | 'demo-local';
+  deliveryMode: 'r2-signed' | 'r2-public' | 'r2-direct-url' | 'demo-local';
+  preferredTransport: 'hls' | 'mp4';
   hlsUrl: string;
   mp4Url: string;
   subtitles: SignedSubtitleUrl[];
@@ -44,7 +45,8 @@ function getEnvConfig() {
   const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim() || '';
   const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim() || '';
   const bucketName = process.env.R2_BUCKET_NAME?.trim() || 'monogatari-archive';
-  const publicDomain = process.env.R2_PUBLIC_DOMAIN?.trim().replace(/^https?:\/\//, '').replace(/\/+$/, '') || '';
+  const publicDomain =
+    process.env.R2_PUBLIC_DOMAIN?.trim().replace(/^https?:\/\//, '').replace(/\/+$/, '') || '';
   const streamMode: 'signed' | 'public' =
     process.env.R2_STREAM_MODE?.trim().toLowerCase() === 'public' && publicDomain ? 'public' : 'signed';
 
@@ -106,8 +108,55 @@ export function getR2Client(): S3Client {
   return cachedClient;
 }
 
+export function isHttpUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value.trim());
+}
+
+export function sanitizeMediaLocation(rawValue: string): string {
+  const trimmed = rawValue.trim();
+  if (!trimmed) return '';
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new Error('Media URL or key contains invalid control characters.');
+  }
+  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) {
+    throw new Error('Unsupported URI scheme.');
+  }
+
+  if (isHttpUrl(trimmed)) {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('Only HTTP(S) media URLs are supported.');
+    }
+    return parsed.toString();
+  }
+
+  // Local workspace asset path (e.g. /assets/covers/..., /src/assets/images/... or /uploads/...)
+  if (
+    trimmed.startsWith('/assets/') ||
+    trimmed.startsWith('/src/assets/') ||
+    trimmed.startsWith('/uploads/') ||
+    trimmed.startsWith('/demo/')
+  ) {
+    if (trimmed.includes('..') || trimmed.includes('\\')) {
+      throw new Error('Invalid local asset path.');
+    }
+    return trimmed;
+  }
+
+  return sanitizeR2Key(trimmed);
+}
+
 export function sanitizeR2Key(rawKey: string): string {
-  const normalized = rawKey.trim().replace(/^\/+/, '');
+  const trimmed = rawKey.trim();
+  if (isHttpUrl(trimmed)) {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('Invalid R2 HTTP URL.');
+    }
+    return parsed.toString();
+  }
+
+  const normalized = trimmed.replace(/^\/+/, '');
   if (
     !normalized ||
     normalized.includes('..') ||
@@ -116,13 +165,14 @@ export function sanitizeR2Key(rawKey: string): string {
   ) {
     throw new Error('Invalid R2 object key.');
   }
-  if (!/^[a-zA-Z0-9._\-\/]+$/.test(normalized)) {
+  if (!/^[a-zA-Z0-9._\-\/%+ ]+$/.test(normalized)) {
     throw new Error('R2 object key contains unsupported characters.');
   }
   return normalized;
 }
 
 export async function createSignedGetUrl(key: string, expiresIn = SIGNED_GET_TTL_SECONDS): Promise<string> {
+  if (isHttpUrl(key)) return key.trim();
   const safeKey = sanitizeR2Key(key);
   const cfg = getEnvConfig();
   const client = getR2Client();
@@ -134,6 +184,7 @@ export async function createSignedGetUrl(key: string, expiresIn = SIGNED_GET_TTL
 }
 
 export function buildPublicCdnUrl(key: string): string {
+  if (isHttpUrl(key)) return key.trim();
   const safeKey = sanitizeR2Key(key);
   const cfg = getEnvConfig();
   if (!cfg.publicDomain) {
@@ -146,14 +197,40 @@ export async function resolveEpisodeStream(
   episode: Episode,
   override?: { r2VideoKey?: string; r2HlsKey?: string; r2Subtitles?: SubtitleTrack[] }
 ): Promise<EpisodeStreamPayload> {
-  const videoKey = override?.r2VideoKey || episode.r2VideoKey;
-  const hlsKey = override?.r2HlsKey || episode.r2HlsKey;
+  const videoKey = override?.r2VideoKey !== undefined ? override.r2VideoKey : episode.r2VideoKey;
+  const hlsKey = override?.r2HlsKey !== undefined ? override.r2HlsKey : episode.r2HlsKey;
   const subtitleTracks = override?.r2Subtitles?.length ? override.r2Subtitles : episode.r2Subtitles;
 
+  const hasDirectVideoUrl = Boolean(videoKey && isHttpUrl(videoKey));
+  const hasDirectHlsUrl = Boolean(hlsKey && isHttpUrl(hlsKey));
+
+  // If the admin pasted a direct public R2 URL (https://pub-xxx.r2.dev/...), serve it directly even without R2 S3 credentials
   if (!isR2Configured()) {
+    if (hasDirectVideoUrl || hasDirectHlsUrl) {
+      return {
+        episodeId: episode.id,
+        deliveryMode: 'r2-direct-url',
+        preferredTransport: hasDirectHlsUrl ? 'hls' : 'mp4',
+        hlsUrl: hasDirectHlsUrl ? hlsKey : '/demo/hls/master.m3u8',
+        mp4Url: hasDirectVideoUrl ? videoKey : '/demo/sample.mp4',
+        subtitles: subtitleTracks.map((sub) => ({
+          lang: sub.lang,
+          label: sub.label,
+          format: sub.format,
+          r2Key: sub.r2Key,
+          url: isHttpUrl(sub.r2Key)
+            ? sub.r2Key
+            : `/api/demo-media/subtitles/${encodeURIComponent(episode.id)}/${sub.lang}`,
+        })),
+        expiresAt: null,
+        r2Bucket: null,
+      };
+    }
+
     return {
       episodeId: episode.id,
       deliveryMode: 'demo-local',
+      preferredTransport: 'hls',
       hlsUrl: '/demo/hls/master.m3u8',
       mp4Url: '/demo/sample.mp4',
       subtitles: subtitleTracks.map((sub) => ({
@@ -174,8 +251,9 @@ export async function resolveEpisodeStream(
     return {
       episodeId: episode.id,
       deliveryMode: 'r2-public',
-      hlsUrl: buildPublicCdnUrl(hlsKey),
-      mp4Url: buildPublicCdnUrl(videoKey),
+      preferredTransport: hlsKey ? 'hls' : 'mp4',
+      hlsUrl: hlsKey ? buildPublicCdnUrl(hlsKey) : '',
+      mp4Url: videoKey ? buildPublicCdnUrl(videoKey) : '',
       subtitles: subtitleTracks.map((sub) => ({
         lang: sub.lang,
         label: sub.label,
@@ -189,8 +267,8 @@ export async function resolveEpisodeStream(
   }
 
   const [hlsUrl, mp4Url, ...subUrls] = await Promise.all([
-    createSignedGetUrl(hlsKey),
-    createSignedGetUrl(videoKey),
+    hlsKey ? createSignedGetUrl(hlsKey) : Promise.resolve(''),
+    videoKey ? createSignedGetUrl(videoKey) : Promise.resolve(''),
     ...subtitleTracks.map((sub) => createSignedGetUrl(sub.r2Key)),
   ]);
 
@@ -199,6 +277,7 @@ export async function resolveEpisodeStream(
   return {
     episodeId: episode.id,
     deliveryMode: 'r2-signed',
+    preferredTransport: hasDirectVideoUrl && !hasDirectHlsUrl ? 'mp4' : 'hls',
     hlsUrl,
     mp4Url,
     subtitles: subtitleTracks.map((sub, idx) => ({
